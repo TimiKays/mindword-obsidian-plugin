@@ -33,7 +33,7 @@ export interface LayoutResult {
 /** 估算节点卡片尺寸，与 CSS 中的固定高度/换行规则保持一致 */
 export function measureNode(node: MindNode): { w: number; h: number; lines: number } {
   const text = node.title || '未命名节点';
-  let units = 0;
+  let units = node.icon ? 3 : 0;
   for (const ch of text) {
     units += /[\u2e80-\uffff]/.test(ch) ? 2 : 1;
   }
