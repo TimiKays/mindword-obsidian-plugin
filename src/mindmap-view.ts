@@ -5,6 +5,7 @@ import {
   Menu,
   Modal,
   Notice,
+  Scope,
   TFile,
   WorkspaceLeaf,
 } from 'obsidian';
@@ -145,6 +146,7 @@ export class MindmapView extends ItemView {
 
   async onOpen(): Promise<void> {
     this.contentEl.addClass('mw-mindmap-root');
+    this.registerShortcuts();
     this.buildToolbar();
     const workspace = this.contentEl.createDiv({ cls: 'mw-workspace' });
     const viewport = workspace.createDiv({ cls: 'mw-viewport' });
@@ -201,6 +203,38 @@ export class MindmapView extends ItemView {
     this.clearLineFlash();
   }
 
+  /** 导图视图获得焦点时生效的快捷键 */
+  private registerShortcuts(): void {
+    this.scope = new Scope(this.app.scope);
+    const guard = (event: KeyboardEvent): boolean =>
+      Boolean((event.target as HTMLElement | null)?.closest('input, textarea, [contenteditable="true"]'));
+    this.scope.register([], 'Tab', event => {
+      if (guard(event)) return true;
+      this.addChildNode();
+      return false;
+    });
+    this.scope.register([], 'Enter', event => {
+      if (guard(event)) return true;
+      this.addSiblingNode();
+      return false;
+    });
+    this.scope.register([], 'Delete', event => {
+      if (guard(event)) return true;
+      this.deleteSelected();
+      return false;
+    });
+    this.scope.register([], 'Backspace', event => {
+      if (guard(event)) return true;
+      this.deleteSelected();
+      return false;
+    });
+    this.scope.register([], 'F2', event => {
+      if (guard(event)) return true;
+      this.renameSelected();
+      return false;
+    });
+  }
+
   private buildToolbar(): void {
     const toolbar = this.contentEl.createDiv({ cls: 'mw-toolbar' });
     const title = toolbar.createSpan({ cls: 'mw-toolbar-title' });
@@ -208,12 +242,12 @@ export class MindmapView extends ItemView {
 
     const editGroup = toolbar.createDiv({ cls: 'mw-tool-group' });
     const editButtons: Array<[string, string, () => void]> = [
-      ['+ 子节点', '新增子节点', () => this.addChildNode()],
-      ['+ 同级', '在当前节点之后新增同级节点', () => this.addSiblingNode()],
-      ['重命名', '双击节点也可改名', () => this.renameSelected()],
+      ['+ 子节点', '新增子节点（快捷键 Tab）', () => this.addChildNode()],
+      ['+ 同级', '新增同级节点（快捷键 Enter）', () => this.addSiblingNode()],
+      ['重命名', '双击或按 F2 改名', () => this.renameSelected()],
       ['↑', '上移', () => this.applyEdit(text => moveNode(text, this.selectedId, 'up'))],
       ['↓', '下移', () => this.applyEdit(text => moveNode(text, this.selectedId, 'down'))],
-      ['删除', '删除节点及其内容', () => this.applyEdit(text => deleteNode(text, this.selectedId))],
+      ['删除', '删除节点及其内容（快捷键 Delete）', () => this.deleteSelected()],
     ];
     for (const [label, tip, handler] of editButtons) {
       const btn = editGroup.createEl('button', { text: label, title: tip, cls: 'mw-tool-btn' });
@@ -690,7 +724,9 @@ export class MindmapView extends ItemView {
     if (!stage) return;
     stage.empty();
     const workspace = this.contentEl.querySelector<HTMLElement>('.mw-workspace');
+    const viewport = this.contentEl.querySelector<HTMLElement>('.mw-viewport');
     const hoverNote = this.contentEl.querySelector<HTMLElement>('.mw-hover-note');
+    stage.ondragstart = event => event.preventDefault();
     if (hoverNote) hoverNote.removeClass('visible');
 
     const layout = computeLayout(root);
@@ -767,11 +803,12 @@ export class MindmapView extends ItemView {
       el.addEventListener('mousedown', event => {
         if (event.button !== 0) return;
         event.stopPropagation();
+        event.preventDefault();
         if (event.altKey) {
           this.startPanHandler?.(event);
           return;
         }
-        this.beginNodeDrag(event, box.node.id, box.node.title);
+        this.beginNodeDrag(event, box.node.id, box.node.title, boxes, stage, viewport);
       });
       el.addEventListener('mouseenter', () => {
         if (!hoverNote || !box.node.note) return;
@@ -887,7 +924,14 @@ export class MindmapView extends ItemView {
   }
 
   /** 按住节点拖动到另一节点上：落点上半部=排在其前，下半部=排在其后，中间=成为其子节点 */
-  private beginNodeDrag(event: MouseEvent, nodeId: string, title: string): void {
+  private beginNodeDrag(
+    event: MouseEvent,
+    nodeId: string,
+    title: string,
+    boxes: LayoutBox[],
+    stage: HTMLElement,
+    viewport: HTMLElement | null,
+  ): void {
     const startX = event.clientX;
     const startY = event.clientY;
     let dragging = false;
@@ -916,15 +960,27 @@ export class MindmapView extends ItemView {
         ghost.style.left = `${moveEvent.clientX + 12}px`;
         ghost.style.top = `${moveEvent.clientY + 12}px`;
       }
-      const hit = document.elementFromPoint(moveEvent.clientX, moveEvent.clientY) as HTMLElement | null;
-      const target = hit?.closest<HTMLElement>('.mw-node') ?? null;
       clearDrop();
-      if (target && nodeId !== '' && target.dataset.nodeId !== nodeId) {
-        const rect = target.getBoundingClientRect();
-        const ratio = (moveEvent.clientY - rect.top) / Math.max(1, rect.height);
-        dropPos = ratio < 0.25 ? 'before' : ratio > 0.75 ? 'after' : 'child';
-        dropEl = target;
-        target.classList.add(`mw-drop-${dropPos}`);
+      if (nodeId === '' || !viewport) return;
+      // 按画布坐标反推落点，避免详情面板、提示气泡等覆盖层挡住鼠标命中
+      const rect = viewport.getBoundingClientRect();
+      const contentX = (moveEvent.clientX - rect.left - this.panX) / this.zoom;
+      const contentY = (moveEvent.clientY - rect.top - this.panY) / this.zoom;
+      const hit = boxes.find(
+        box =>
+          contentX >= box.x - 6 &&
+          contentX <= box.x + box.w + 6 &&
+          contentY >= box.y - box.h / 2 - 6 &&
+          contentY <= box.y + box.h / 2 + 6,
+      );
+      if (hit && hit.node.id !== nodeId) {
+        const target = stage.querySelector<HTMLElement>(`.mw-node[data-node-id="${hit.node.id}"]`);
+        if (target) {
+          const ratio = (contentY - (hit.y - hit.h / 2)) / Math.max(1, hit.h);
+          dropPos = ratio < 0.25 ? 'before' : ratio > 0.75 ? 'after' : 'child';
+          dropEl = target;
+          target.classList.add(`mw-drop-${dropPos}`);
+        }
       }
     };
     const onUp = (): void => {
@@ -941,6 +997,16 @@ export class MindmapView extends ItemView {
     };
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
+  }
+
+  private deleteSelected(): void {
+    const root = this.tree;
+    const node = root ? findNode(root, this.selectedId) : null;
+    if (!node || node.level === 0) {
+      new Notice('请先选中要删除的标题节点');
+      return;
+    }
+    this.applyEdit(text => deleteNode(text, node.id));
   }
 
   private applyEdit(transform: (text: string) => string): void {

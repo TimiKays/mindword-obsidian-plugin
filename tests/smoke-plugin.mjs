@@ -22,6 +22,10 @@ class Plugin {
 class ItemView {
   constructor(leaf) { this.leaf = leaf; this.app = leaf.app; }
 }
+class Scope {
+  constructor(parent) { this.parent = parent; this.bindings = []; }
+  register(modifiers, key, func) { this.bindings.push({ modifiers, key, func }); return {}; }
+}
 class Menu {
   addItem() { return this; }
   setTitle() { return this; }
@@ -41,14 +45,14 @@ class MarkdownView {
 
 const originalLoad = Module._load;
 Module._load = function (request, parent, isMain) {
-  if (request === 'obsidian') return { Plugin, ItemView, Modal, Notice, TFile, MarkdownView, Menu };
+  if (request === 'obsidian') return { Plugin, ItemView, Modal, Notice, TFile, MarkdownView, Menu, Scope };
   return originalLoad.call(this, request, parent, isMain);
 };
 
 const require = createRequire(import.meta.url);
 const exported = require(path.join(root, 'main.js'));
 const PluginClass = exported.default ?? exported;
-const app = { workspace: { on: () => ({}) } };
+const app = { scope: {}, workspace: { on: () => ({}) } };
 const plugin = new PluginClass(app);
 
 await plugin.onload();
@@ -64,6 +68,11 @@ const view = plugin.views[0].factory({ app });
 assert.equal(view.getViewType(), 'mindword-mindmap');
 assert.equal(view.getDisplayText(), '思维导图');
 assert.equal(view.getIcon(), 'network');
+view.registerShortcuts();
+assert.deepEqual(view.scope.bindings.map(b => b.key), ['Tab', 'Enter', 'Delete', 'Backspace', 'F2']);
+for (const binding of view.scope.bindings) {
+  assert.equal(binding.func({ target: null }, {}), false, `${binding.key} 应接管默认行为`);
+}
 
 // 选中节点时联动文档定位
 const calls = [];
@@ -89,6 +98,7 @@ const docFile = { path: '笔记.md' };
 const docView = new MarkdownView({ file: docFile, editor });
 docView.contentEl = { querySelectorAll: () => [lineEl] };
 const linkedApp = {
+  scope: {},
   workspace: {
     on: () => ({}),
     iterateAllLeaves: cb => cb({ view: docView }),

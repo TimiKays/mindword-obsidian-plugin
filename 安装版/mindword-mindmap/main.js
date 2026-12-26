@@ -473,6 +473,7 @@ var MindmapView = class extends import_obsidian.ItemView {
   }
   async onOpen() {
     this.contentEl.addClass("mw-mindmap-root");
+    this.registerShortcuts();
     this.buildToolbar();
     const workspace = this.contentEl.createDiv({ cls: "mw-workspace" });
     const viewport = workspace.createDiv({ cls: "mw-viewport" });
@@ -528,18 +529,56 @@ var MindmapView = class extends import_obsidian.ItemView {
       window.clearTimeout(this.hoverTimer);
     this.clearLineFlash();
   }
+  /** 导图视图获得焦点时生效的快捷键 */
+  registerShortcuts() {
+    this.scope = new import_obsidian.Scope(this.app.scope);
+    const guard = (event) => {
+      var _a;
+      return Boolean((_a = event.target) == null ? void 0 : _a.closest('input, textarea, [contenteditable="true"]'));
+    };
+    this.scope.register([], "Tab", (event) => {
+      if (guard(event))
+        return true;
+      this.addChildNode();
+      return false;
+    });
+    this.scope.register([], "Enter", (event) => {
+      if (guard(event))
+        return true;
+      this.addSiblingNode();
+      return false;
+    });
+    this.scope.register([], "Delete", (event) => {
+      if (guard(event))
+        return true;
+      this.deleteSelected();
+      return false;
+    });
+    this.scope.register([], "Backspace", (event) => {
+      if (guard(event))
+        return true;
+      this.deleteSelected();
+      return false;
+    });
+    this.scope.register([], "F2", (event) => {
+      if (guard(event))
+        return true;
+      this.renameSelected();
+      return false;
+    });
+  }
   buildToolbar() {
     const toolbar = this.contentEl.createDiv({ cls: "mw-toolbar" });
     const title = toolbar.createSpan({ cls: "mw-toolbar-title" });
     title.setText("\u601D\u7EF4\u5BFC\u56FE");
     const editGroup = toolbar.createDiv({ cls: "mw-tool-group" });
     const editButtons = [
-      ["+ \u5B50\u8282\u70B9", "\u65B0\u589E\u5B50\u8282\u70B9", () => this.addChildNode()],
-      ["+ \u540C\u7EA7", "\u5728\u5F53\u524D\u8282\u70B9\u4E4B\u540E\u65B0\u589E\u540C\u7EA7\u8282\u70B9", () => this.addSiblingNode()],
-      ["\u91CD\u547D\u540D", "\u53CC\u51FB\u8282\u70B9\u4E5F\u53EF\u6539\u540D", () => this.renameSelected()],
+      ["+ \u5B50\u8282\u70B9", "\u65B0\u589E\u5B50\u8282\u70B9\uFF08\u5FEB\u6377\u952E Tab\uFF09", () => this.addChildNode()],
+      ["+ \u540C\u7EA7", "\u65B0\u589E\u540C\u7EA7\u8282\u70B9\uFF08\u5FEB\u6377\u952E Enter\uFF09", () => this.addSiblingNode()],
+      ["\u91CD\u547D\u540D", "\u53CC\u51FB\u6216\u6309 F2 \u6539\u540D", () => this.renameSelected()],
       ["\u2191", "\u4E0A\u79FB", () => this.applyEdit((text) => moveNode(text, this.selectedId, "up"))],
       ["\u2193", "\u4E0B\u79FB", () => this.applyEdit((text) => moveNode(text, this.selectedId, "down"))],
-      ["\u5220\u9664", "\u5220\u9664\u8282\u70B9\u53CA\u5176\u5185\u5BB9", () => this.applyEdit((text) => deleteNode(text, this.selectedId))]
+      ["\u5220\u9664", "\u5220\u9664\u8282\u70B9\u53CA\u5176\u5185\u5BB9\uFF08\u5FEB\u6377\u952E Delete\uFF09", () => this.deleteSelected()]
     ];
     for (const [label, tip, handler] of editButtons) {
       const btn = editGroup.createEl("button", { text: label, title: tip, cls: "mw-tool-btn" });
@@ -1003,7 +1042,9 @@ var MindmapView = class extends import_obsidian.ItemView {
       return;
     stage.empty();
     const workspace = this.contentEl.querySelector(".mw-workspace");
+    const viewport = this.contentEl.querySelector(".mw-viewport");
     const hoverNote = this.contentEl.querySelector(".mw-hover-note");
+    stage.ondragstart = (event) => event.preventDefault();
     if (hoverNote)
       hoverNote.removeClass("visible");
     const layout = computeLayout(root);
@@ -1081,11 +1122,12 @@ var MindmapView = class extends import_obsidian.ItemView {
         if (event.button !== 0)
           return;
         event.stopPropagation();
+        event.preventDefault();
         if (event.altKey) {
           (_a = this.startPanHandler) == null ? void 0 : _a.call(this, event);
           return;
         }
-        this.beginNodeDrag(event, box.node.id, box.node.title);
+        this.beginNodeDrag(event, box.node.id, box.node.title, boxes, stage, viewport);
       });
       el.addEventListener("mouseenter", () => {
         if (!hoverNote || !box.node.note)
@@ -1193,7 +1235,7 @@ var MindmapView = class extends import_obsidian.ItemView {
     menu.showAtMouseEvent(event);
   }
   /** 按住节点拖动到另一节点上：落点上半部=排在其前，下半部=排在其后，中间=成为其子节点 */
-  beginNodeDrag(event, nodeId, title) {
+  beginNodeDrag(event, nodeId, title, boxes, stage, viewport) {
     const startX = event.clientX;
     const startY = event.clientY;
     let dragging = false;
@@ -1205,7 +1247,6 @@ var MindmapView = class extends import_obsidian.ItemView {
       dropEl = null;
     };
     const onMove = (moveEvent) => {
-      var _a;
       const dx = moveEvent.clientX - startX;
       const dy = moveEvent.clientY - startY;
       if (!dragging && Math.hypot(dx, dy) < 6)
@@ -1223,15 +1264,23 @@ var MindmapView = class extends import_obsidian.ItemView {
         ghost.style.left = `${moveEvent.clientX + 12}px`;
         ghost.style.top = `${moveEvent.clientY + 12}px`;
       }
-      const hit = document.elementFromPoint(moveEvent.clientX, moveEvent.clientY);
-      const target = (_a = hit == null ? void 0 : hit.closest(".mw-node")) != null ? _a : null;
       clearDrop();
-      if (target && nodeId !== "" && target.dataset.nodeId !== nodeId) {
-        const rect = target.getBoundingClientRect();
-        const ratio = (moveEvent.clientY - rect.top) / Math.max(1, rect.height);
-        dropPos = ratio < 0.25 ? "before" : ratio > 0.75 ? "after" : "child";
-        dropEl = target;
-        target.classList.add(`mw-drop-${dropPos}`);
+      if (nodeId === "" || !viewport)
+        return;
+      const rect = viewport.getBoundingClientRect();
+      const contentX = (moveEvent.clientX - rect.left - this.panX) / this.zoom;
+      const contentY = (moveEvent.clientY - rect.top - this.panY) / this.zoom;
+      const hit = boxes.find(
+        (box) => contentX >= box.x - 6 && contentX <= box.x + box.w + 6 && contentY >= box.y - box.h / 2 - 6 && contentY <= box.y + box.h / 2 + 6
+      );
+      if (hit && hit.node.id !== nodeId) {
+        const target = stage.querySelector(`.mw-node[data-node-id="${hit.node.id}"]`);
+        if (target) {
+          const ratio = (contentY - (hit.y - hit.h / 2)) / Math.max(1, hit.h);
+          dropPos = ratio < 0.25 ? "before" : ratio > 0.75 ? "after" : "child";
+          dropEl = target;
+          target.classList.add(`mw-drop-${dropPos}`);
+        }
       }
     };
     const onUp = () => {
@@ -1248,6 +1297,15 @@ var MindmapView = class extends import_obsidian.ItemView {
     };
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
+  }
+  deleteSelected() {
+    const root = this.tree;
+    const node = root ? findNode(root, this.selectedId) : null;
+    if (!node || node.level === 0) {
+      new import_obsidian.Notice("\u8BF7\u5148\u9009\u4E2D\u8981\u5220\u9664\u7684\u6807\u9898\u8282\u70B9");
+      return;
+    }
+    this.applyEdit((text) => deleteNode(text, node.id));
   }
   applyEdit(transform) {
     const file = this.currentFile;
