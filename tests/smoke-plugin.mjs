@@ -45,7 +45,10 @@ class MarkdownView {
 
 const originalLoad = Module._load;
 Module._load = function (request, parent, isMain) {
-  if (request === 'obsidian') return { Plugin, ItemView, Modal, Notice, TFile, MarkdownView, Menu, Scope };
+  if (request === 'obsidian') return {
+    Plugin, ItemView, Modal, Notice, TFile, MarkdownView, Menu, Scope,
+    MarkdownRenderer: { async render(_app, _markdown, el) { el.setText(_markdown); } },
+  };
   return originalLoad.call(this, request, parent, isMain);
 };
 
@@ -69,7 +72,10 @@ assert.equal(view.getViewType(), 'mindword-mindmap');
 assert.equal(view.getDisplayText(), '思维导图');
 assert.equal(view.getIcon(), 'network');
 view.registerShortcuts();
-assert.deepEqual(view.scope.bindings.map(b => b.key), ['Tab', 'Enter', 'Delete', 'Backspace', 'F2']);
+assert.deepEqual(view.scope.bindings.map(b => b.key), [
+  'Tab', 'Enter', 'Delete', 'Backspace', 'F2',
+  'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'C', 'c', 'X', 'x', 'V', 'v',
+]);
 for (const binding of view.scope.bindings) {
   assert.equal(binding.func({ target: null }, {}), false, `${binding.key} 应接管默认行为`);
 }

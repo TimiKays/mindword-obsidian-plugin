@@ -25,7 +25,10 @@ class TFile {}
 
 const originalLoad = Module._load;
 Module._load = function (request, parent, isMain) {
-  if (request === 'obsidian') return { Plugin, ItemView, Modal, Notice, TFile, Menu, Scope };
+  if (request === 'obsidian') return {
+    Plugin, ItemView, Modal, Notice, TFile, Menu, Scope,
+    MarkdownRenderer: { async render(_app, _markdown, el) { el.setText(_markdown); } },
+  };
   return originalLoad.call(this, request, parent, isMain);
 };
 
@@ -202,5 +205,20 @@ const afterDrop = await refresh();
 assert.ok(afterDrop.includes('0.2.0'), '拖成子节点后应自动展开目标并显示新子节点');
 assert.equal(view.selectedId, '0.2.0', '拖动后应选中被移动的节点');
 console.log('4. 拖入折叠节点后自动展开 PASS');
+
+// 5. 框选多个节点后，拖动其中一个应整批移动，并保持多选状态
+vault.text = '# 根\n## A\n### A1\n### A2\n### A3\n## B\n## C\n';
+view.collapsedIds.clear();
+view.expandedIds.clear();
+view.setMaxDepth(3);
+await refresh();
+view.selectedIds = new Set(['0.0.0', '0.0.1', '0.0.2']);
+view.selectedId = '0.0.0';
+await drag('0.0.0', '0.1', 'child');
+const afterMulti = vault.text;
+assert.ok(/## B\n\n?### A1\n### A2\n### A3/.test(afterMulti), '多选拖成子节点应把三个节点都移过去');
+assert.ok(!/## A\n### A1/.test(afterMulti), '原父节点下不应再留 A1');
+assert.deepEqual([...view.selectedIds], ['0.1.0', '0.1.1', '0.1.2'], '拖动后应整批保持选中');
+console.log('5. 多选节点整批拖动 PASS');
 
 console.log('拖拽移动交互测试：PASS');

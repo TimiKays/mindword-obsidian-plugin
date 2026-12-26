@@ -31,7 +31,10 @@ class TFile {}
 
 const originalLoad = Module._load;
 Module._load = function (request, parent, isMain) {
-  if (request === 'obsidian') return { Plugin, ItemView, Modal, Notice, TFile, Menu, Scope };
+  if (request === 'obsidian') return {
+    Plugin, ItemView, Modal, Notice, TFile, Menu, Scope,
+    MarkdownRenderer: { async render(_app, _markdown, el) { el.setText(_markdown); } },
+  };
   return originalLoad.call(this, request, parent, isMain);
 };
 

@@ -34,11 +34,14 @@ const {
   insertChildNode,
   insertSiblingNode,
   relocateNode,
+  relocateNodes,
   deleteNode,
   moveNode,
   updateNodeNote,
   filterVisibleTree,
   extractImageRefs,
+  setNodeIcon,
+  pasteNodeBlock,
 } = require(outfile);
 const { computeLayout, LEVEL_GAP, centerViewTransform, zoomAtTransform } = require(layoutOutfile);
 
@@ -314,6 +317,116 @@ test('拖拽移动节点：不能把父节点移入自己的子孙，也不能�
   const md = ['# 总标题', '## 甲', '### 乙', '#### 丙', '##### 丁', '###### 戊', '###### 己'].join('\n');
   assert.equal(relocateNode(md, '0', '0.0', 'child'), md);
   assert.equal(relocateNode(md, '0.0.0', '0.0.0.0.0.0', 'child'), md);
+});
+
+const listMd = [
+  '# 计划',
+  '',
+  '## 第一阶段',
+  '- 需求调研',
+  '  调研说明',
+  '  - 访谈用户',
+  '  - 竞品分析',
+  '- 方案设计',
+  '1. 准备',
+  '2. 执行',
+  '## 第二阶段',
+].join('\n');
+
+test('无序与有序列表项均解析为节点，缩进决定父子关系', () => {
+  const tree = parseMarkdownToTree(listMd);
+  const stage1 = findNode(tree, '0.0');
+  assert.equal(stage1.title, '第一阶段');
+  assert.deepEqual(stage1.children.map(c => c.title), ['需求调研', '方案设计', '准备', '执行']);
+  assert.equal(stage1.children[0].kind, 'list');
+  assert.deepEqual(stage1.children[0].children.map(c => c.title), ['访谈用户', '竞品分析']);
+  assert.equal(stage1.children[2].ordered, true);
+  assert.equal(stage1.children[2].marker, '1.');
+  assert.equal(stage1.children[0].note, '调研说明');
+});
+
+test('列表节点改名、新增子节点与同级节点都写成标准列表', () => {
+  const renamed = renameNode(listMd, '0.0.0', '需求摸底');
+  assert.ok(renamed.includes('- 需求摸底'));
+  const withChild = insertChildNode(renamed, '0.0.0', '问卷设计');
+  assert.ok(withChild.includes('  - 问卷设计'));
+  const withSibling = insertSiblingNode(withChild, '0.0.0', '资料收集');
+  assert.ok(withSibling.includes('- 资料收集'));
+  const parsed = parseMarkdownToTree(withSibling);
+  assert.ok(findNode(parsed, '0.0.0').children.some(c => c.title === '问卷设计'));
+});
+
+test('列表节点删除、上下移动与备注写回保留周边内容', () => {
+  const deleted = deleteNode(listMd, '0.0.0');
+  assert.ok(!deleted.includes('需求调研'));
+  assert.ok(!deleted.includes('访谈用户'));
+  assert.ok(deleted.includes('- 方案设计'));
+  const moved = moveNode(listMd, '0.0.0', 'down');
+  assert.ok(moved.indexOf('- 方案设计') < moved.indexOf('- 需求调研'));
+  const noted = updateNodeNote(listMd, '0.0.0', '新增备注');
+  assert.ok(noted.includes('  新增备注'));
+  assert.equal(parseMarkdownToTree(noted, '计划') && findNode(parseMarkdownToTree(noted), '0.0.0').note, '新增备注');
+});
+
+test('拖拽可以在标题与列表之间转换，并保持子树结构', () => {
+  // 把标题「第二阶段」拖到列表项「需求调研」下，应变成缩进列表
+  const intoList = relocateNode(listMd, '0.1', '0.0.0', 'child');
+  assert.ok(intoList.includes('  - 第二阶段'));
+  const treeA = parseMarkdownToTree(intoList);
+  assert.ok(findNode(treeA, '0.0.0').children.some(c => c.title === '第二阶段'));
+  // 把列表项「方案设计」拖到「第二阶段」下，应变成三级标题
+  const intoHeading = relocateNode(listMd, '0.0.1', '0.1', 'child');
+  assert.ok(intoHeading.includes('### 方案设计'));
+  const treeB = parseMarkdownToTree(intoHeading);
+  assert.ok(findNode(treeB, '0.1').children.some(c => c.title === '方案设计'));
+});
+
+test('节点图标写入行首，可设置、保留与清除', () => {
+  const withIcon = setNodeIcon(listMd, '0.0.0', '✅');
+  assert.ok(withIcon.includes('- ✅ 需求调研'));
+  assert.equal(findNode(parseMarkdownToTree(withIcon), '0.0.0').icon, '✅');
+  assert.equal(findNode(parseMarkdownToTree(withIcon), '0.0.0').title, '需求调研');
+  const renamed = renameNode(withIcon, '0.0.0', '需求完成');
+  assert.ok(renamed.includes('- ✅ 需求完成'));
+  const cleared = setNodeIcon(renamed, '0.0.0', '');
+  assert.ok(cleared.includes('- 需求完成'));
+});
+
+test('复制粘贴节点块到另一个父节点下会自动调整层级', () => {
+  const pasted = pasteNodeBlock(listMd, '0.1', '- 需求调研\n  - 访谈用户\n');
+  assert.ok(pasted.includes('### 需求调研'));
+  assert.ok(pasted.includes('#### 访谈用户'));
+  assert.ok(findNode(parseMarkdownToTree(pasted), '0.1').children.some(c => c.title === '需求调研'));
+});
+
+test('批量拖拽多个节点：按原顺序整批移动，保留正文与子节点且不重复搬运', () => {
+  const md = [
+    '# 总标题',
+    '## 甲',
+    '### A1',
+    'A1 正文',
+    '### A2',
+    '### A3',
+    '## 乙',
+    '## 丙',
+  ].join('\n');
+  const after = relocateNodes(md, ['0.0.0', '0.0.1', '0.0.2'], '0.1', 'child');
+  const tree = parseMarkdownToTree(after, '总标题');
+  assert.deepEqual(findNode(tree, '0.0').children.map(c => c.title), []);
+  assert.deepEqual(findNode(tree, '0.1').children.map(c => c.title), ['A1', 'A2', 'A3']);
+  assert.equal(findNode(tree, '0.1.0').note, 'A1 正文');
+  // 同时选中父与子时只搬外层父节点，且不能拖进自己分支
+  const nested = relocateNodes(md, ['0.0', '0.0.0'], '0.1', 'child');
+  const nestedTree = parseMarkdownToTree(nested, '总标题');
+  const yi = nestedTree.children[0].children.find(c => c.title === '乙');
+  assert.deepEqual(yi.children.map(c => c.title), ['甲']);
+  assert.deepEqual(yi.children[0].children.map(c => c.title), ['A1', 'A2', 'A3']);
+  assert.equal(relocateNodes(md, ['0.0', '0.0.0'], '0.0.1', 'child'), md);
+  // 放到目标之前，保持顺序
+  const before = relocateNodes(md, ['0.0.0', '0.0.1'], '0.2', 'before');
+  const beforeRoot = findNode(parseMarkdownToTree(before, '总标题'), '0');
+  assert.deepEqual(beforeRoot.children.map(c => c.title), ['甲', '乙', 'A1', 'A2', '丙']);
+  assert.deepEqual(beforeRoot.children[0].children.map(c => c.title), ['A3']);
 });
 
 console.log(`\n全部通过：${passed} 项`);

@@ -1,6 +1,7 @@
 import {
   App,
   ItemView,
+  MarkdownRenderer,
   MarkdownView,
   Menu,
   Modal,
@@ -16,14 +17,18 @@ import {
   deleteNode,
   filterVisibleTree,
   findNode,
+  findParent,
   insertChildNode,
   insertSiblingNode,
   moveNode,
   parseMarkdownToTree,
-  relocateNode,
+  pasteNodeBlock,
+  relocateNodes,
   renameNode,
+  setNodeIcon,
   updateNodeNote,
 } from './markdown-tree';
+import { ICON_GROUPS } from './icons';
 import {
   LayoutBox,
   centerViewTransform,
@@ -35,6 +40,19 @@ export const MINDMAP_VIEW_TYPE = 'mindword-mindmap';
 
 const MIN_ZOOM = 0.25;
 const MAX_ZOOM = 2.5;
+
+const SKINS: Array<{ id: string; label: string }> = [
+  { id: 'default', label: '默认' },
+  { id: 'warm', label: '暖纸' },
+  { id: 'forest', label: '森林绿' },
+  { id: 'mist', label: '雾蓝' },
+  { id: 'peach', label: '蜜桃' },
+  { id: 'ink', label: '墨夜' },
+];
+
+function isSpaceKey(event: KeyboardEvent): boolean {
+  return event.code === 'Space' || event.key === ' ' || event.key === 'Spacebar';
+}
 
 /**
  * 按新增的标题行定位新节点编号。
@@ -85,6 +103,7 @@ export class MindmapView extends ItemView {
   private currentFile: TFile | null = null;
   private tree: MindNode | null = null;
   private selectedId = '';
+  private selectedIds = new Set<string>();
   private collapsedIds = new Set<string>();
   private expandedIds = new Set<string>();
   private maxDepth = 2;
@@ -93,6 +112,9 @@ export class MindmapView extends ItemView {
   private panY = 0;
   private panReady = false;
   private detailsVisible = false;
+  private lastPreviewKey = '';
+  private previewNonce = 0;
+  private hoverNonce = 0;
   private syncLocate = true;
   private layoutWidth = 1;
   private layoutHeight = 1;
@@ -100,19 +122,58 @@ export class MindmapView extends ItemView {
   private highlightedLines: HTMLElement[] = [];
   private wheelHandler: (event: WheelEvent) => void;
   private mouseMoveHandler: (event: MouseEvent) => void;
-  private mouseUpHandler: () => void;
+  private mouseUpHandler: (event: MouseEvent) => void;
   private startPanHandler: ((event: MouseEvent) => void) | null = null;
   private suppressNodeClick = false;
   private editingNodeId: string | null = null;
   private suppressModifyRender = false;
   private detailBtn: HTMLElement | null = null;
   private nodeActionsEl: HTMLElement | null = null;
+  private iconPickerEl: HTMLElement | null = null;
+  private iconPickerOpen = false;
+  private visibleBoxes: LayoutBox[] = [];
+  private skin = 'default';
+  private spaceDown = false;
+  private spacePanUsed = false;
+  private clipboardText = '';
+  private clipboardCut = false;
+  private keyDownHandler: (event: KeyboardEvent) => void;
+  private keyUpHandler: (event: KeyboardEvent) => void;
+  private blurHandler: () => void;
 
   constructor(leaf: WorkspaceLeaf) {
     super(leaf);
     this.wheelHandler = event => this.handleWheel(event);
     this.mouseMoveHandler = () => undefined;
     this.mouseUpHandler = () => undefined;
+    this.keyDownHandler = event => {
+      if (this.isTyping(event)) {
+        this.spaceDown = false;
+        this.syncSpaceCursor();
+        return;
+      }
+      if (!isSpaceKey(event) || !this.isViewActive()) return;
+      this.spaceDown = true;
+      this.spacePanUsed = false;
+      this.syncSpaceCursor();
+      event.preventDefault();
+    };
+    this.keyUpHandler = event => {
+      if (!isSpaceKey(event)) return;
+      const used = this.spacePanUsed;
+      const wasDown = this.spaceDown;
+      this.spaceDown = false;
+      this.spacePanUsed = false;
+      this.syncSpaceCursor();
+      if (wasDown && !used && this.isViewActive() && !this.isTyping(event)) {
+        this.toggleSelectedFold();
+      }
+    };
+    this.blurHandler = () => {
+      this.spaceDown = false;
+      this.spacePanUsed = false;
+      this.syncSpaceCursor();
+    };
   }
 
   getViewType(): string {
@@ -134,13 +195,22 @@ export class MindmapView extends ItemView {
     const workspace = this.contentEl.createDiv({ cls: 'mw-workspace' });
     const viewport = workspace.createDiv({ cls: 'mw-viewport' });
     viewport.createDiv({ cls: 'mw-stage' });
-    workspace.createDiv({ cls: 'mw-hover-note' });
+    const hoverNote = workspace.createDiv({ cls: 'mw-hover-note' });
+    hoverNote.addEventListener('mouseenter', () => {
+      if (this.hoverTimer !== null) window.clearTimeout(this.hoverTimer);
+    });
+    hoverNote.addEventListener('mouseleave', () => hoverNote.removeClass('visible'));
     this.buildNodeActions(workspace);
+    this.buildIconPicker(workspace);
     this.buildDetailsPanel(workspace);
     this.syncDetailsPanel();
     this.bindCanvasEvents(viewport, workspace);
+    this.applySkin(this.loadSkin());
 
     viewport.addEventListener('wheel', this.wheelHandler, { passive: false });
+    window.addEventListener('keydown', this.keyDownHandler);
+    window.addEventListener('keyup', this.keyUpHandler);
+    window.addEventListener('blur', this.blurHandler);
 
     this.registerEvent(
       this.app.workspace.on('file-open', file => {
@@ -151,6 +221,7 @@ export class MindmapView extends ItemView {
             this.clearLineFlash();
             this.editingNodeId = null;
             this.selectedId = '';
+            this.selectedIds.clear();
             this.collapsedIds.clear();
             this.expandedIds.clear();
             this.maxDepth = 2;
@@ -188,6 +259,9 @@ export class MindmapView extends ItemView {
     viewport?.removeEventListener('wheel', this.wheelHandler);
     window.removeEventListener('mousemove', this.mouseMoveHandler);
     window.removeEventListener('mouseup', this.mouseUpHandler);
+    window.removeEventListener('keydown', this.keyDownHandler);
+    window.removeEventListener('keyup', this.keyUpHandler);
+    window.removeEventListener('blur', this.blurHandler);
     if (this.hoverTimer !== null) window.clearTimeout(this.hoverTimer);
     this.clearLineFlash();
   }
@@ -195,9 +269,12 @@ export class MindmapView extends ItemView {
   /** 导图视图获得焦点时生效的快捷键 */
   private registerShortcuts(): void {
     this.scope = new Scope(this.app.scope);
+    const isEditable = (el: HTMLElement | null): boolean =>
+      Boolean(el?.closest('input, textarea, select, [contenteditable="true"]'));
     const guard = (event: KeyboardEvent): boolean =>
       this.editingNodeId !== null ||
-      Boolean((event.target as HTMLElement | null)?.closest('input, textarea, [contenteditable="true"]'));
+      isEditable(event.target as HTMLElement | null) ||
+      isEditable(typeof document !== 'undefined' ? (document.activeElement as HTMLElement | null) : null);
     this.scope.register([], 'Tab', event => {
       if (guard(event)) return true;
       this.addChildNode();
@@ -223,6 +300,37 @@ export class MindmapView extends ItemView {
       this.renameSelected();
       return false;
     });
+    for (const key of ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']) {
+      this.scope.register([], key, event => {
+        if (guard(event)) return true;
+        this.navigate(key);
+        return false;
+      });
+    }
+    for (const key of ['C', 'c']) {
+      this.scope.register(['Mod'], key, event => {
+        if (guard(event)) return true;
+        event.preventDefault?.();
+        this.copySelected(false);
+        return false;
+      });
+    }
+    for (const key of ['X', 'x']) {
+      this.scope.register(['Mod'], key, event => {
+        if (guard(event)) return true;
+        event.preventDefault?.();
+        this.copySelected(true);
+        return false;
+      });
+    }
+    for (const key of ['V', 'v']) {
+      this.scope.register(['Mod'], key, event => {
+        if (guard(event)) return true;
+        event.preventDefault?.();
+        this.pasteClipboard();
+        return false;
+      });
+    }
   }
 
   private buildToolbar(): void {
@@ -272,7 +380,7 @@ export class MindmapView extends ItemView {
 
     const locateBtn = toolbar.createEl('button', {
       text: '定位文档',
-      title: '选中节点时，自动把左侧文档滚动并高亮到对应标题（点击可开关）',
+      title: '选中节点时，自动把左侧文档滚动并高亮到对应行（点击可开关）',
       cls: 'mw-tool-btn',
     });
     locateBtn.toggleClass('active', this.syncLocate);
@@ -280,6 +388,107 @@ export class MindmapView extends ItemView {
       this.syncLocate = !this.syncLocate;
       locateBtn.toggleClass('active', this.syncLocate);
     });
+
+    const iconBtn = toolbar.createEl('button', {
+      text: '图标 ▾',
+      title: '给当前选中的节点添加或移除图标',
+      cls: 'mw-tool-btn mw-icon-btn-toggle',
+    });
+    iconBtn.addEventListener('click', () => {
+      const picker = this.iconPickerEl;
+      if (!picker) return;
+      if (!this.iconPickerOpen) {
+        if (!this.selectedId || !this.tree || !findNode(this.tree, this.selectedId)) {
+          const first = this.visibleBoxes.find(box => box.node.level > 0);
+          if (first) this.selectNode(first.node.id, first.node);
+        }
+        const workspace = this.contentEl.querySelector<HTMLElement>('.mw-workspace');
+        const btnRect = iconBtn.getBoundingClientRect();
+        const wsRect = workspace?.getBoundingClientRect();
+        if (workspace && wsRect && btnRect.height > 0) {
+          picker.style.top = `${Math.max(4, btnRect.bottom - wsRect.top + 6)}px`;
+          picker.style.right = `${Math.max(4, wsRect.right - btnRect.right)}px`;
+        }
+      }
+      this.iconPickerOpen = !this.iconPickerOpen;
+      picker.toggleClass('visible', this.iconPickerOpen);
+    });
+
+    const skinSelect = toolbar.createEl('select', {
+      cls: 'mw-tool-btn mw-skin-select',
+      attr: { 'aria-label': '选择皮肤', title: '切换思维导图配色皮肤' },
+    });
+    for (const item of SKINS) {
+      skinSelect.createEl('option', { text: item.label, attr: { value: item.id } });
+    }
+    skinSelect.addEventListener('change', () => this.applySkin(skinSelect.value));
+  }
+
+  /** 与网页版一致的四组节点图标，点击直接写回标题/列表行开头 */
+  private buildIconPicker(workspace: HTMLElement): void {
+    const picker = workspace.createDiv({ cls: 'mw-icon-picker' });
+    const clearBtn = picker.createEl('button', {
+      text: '清除图标',
+      title: '移除当前节点的图标',
+      cls: 'mw-icon-clear',
+    });
+    clearBtn.addEventListener('click', event => {
+      event.stopPropagation();
+      const id = this.selectedId;
+      const node = this.tree ? findNode(this.tree, id) : null;
+      if (node && node.level > 0) this.applyEdit(text => setNodeIcon(text, id, ''));
+      this.closeIconPicker();
+    });
+    for (const [group, items] of Object.entries(ICON_GROUPS)) {
+      const row = picker.createDiv({ cls: 'mw-icon-group' });
+      row.createSpan({ cls: 'mw-icon-group-name', text: group });
+      const list = row.createDiv({ cls: 'mw-icon-list' });
+      for (const item of items) {
+        const btn = list.createEl('button', {
+          text: item.emoji,
+          title: `${group} · ${item.name}`,
+          cls: 'mw-icon-btn',
+        });
+        btn.addEventListener('click', event => {
+          event.stopPropagation();
+          const id = this.selectedId;
+          const node = this.tree ? findNode(this.tree, id) : null;
+          if (!node || node.level === 0) return;
+          const nextIcon = node.icon === item.emoji ? '' : item.emoji;
+          this.applyEdit(text => setNodeIcon(text, id, nextIcon));
+          this.closeIconPicker();
+        });
+      }
+    }
+    this.iconPickerEl = picker;
+  }
+
+  private closeIconPicker(): void {
+    this.iconPickerOpen = false;
+    this.iconPickerEl?.removeClass('visible');
+  }
+
+  private loadSkin(): string {
+    try {
+      const saved = localStorage.getItem('mindword.mindmap.skin');
+      if (saved && SKINS.some(item => item.id === saved)) return saved;
+    } catch {
+      // 忽略本地存储不可用的情况
+    }
+    return 'default';
+  }
+
+  private applySkin(id: string): void {
+    this.skin = SKINS.some(item => item.id === id) ? id : 'default';
+    this.contentEl.removeClass(...SKINS.map(item => `mw-skin-${item.id}`));
+    if (this.skin !== 'default') this.contentEl.addClass(`mw-skin-${this.skin}`);
+    const select = this.contentEl.querySelector<HTMLSelectElement>('.mw-skin-select');
+    if (select) select.value = this.skin;
+    try {
+      localStorage.setItem('mindword.mindmap.skin', this.skin);
+    } catch {
+      // 忽略本地存储不可用的情况
+    }
   }
 
   /** 针对单个节点的操作放在画布底部，只在选中节点时浮出，避免顶部工具栏拥挤 */
@@ -361,7 +570,10 @@ export class MindmapView extends ItemView {
   private flashLine(view: MarkdownView, line: number, text: string): void {
     this.clearLineFlash();
     const normalize = (value: string): string =>
-      value.replace(/[\u200b-\u200f\ufeff]/g, '').replace(/^#{1,6}\s*/, '').trim();
+      value
+        .replace(/[\u200b-\u200f\ufeff]/g, '')
+        .replace(/^\s*(?:#{1,6}|[-*+]|\d+\.)\s+/, '')
+        .trim();
     const wanted = normalize(text);
 
     const findLine = (): HTMLElement | null => {
@@ -449,6 +661,10 @@ export class MindmapView extends ItemView {
       new Notice('备注已保存');
     });
 
+    const previewRow = form.createDiv({ cls: 'mw-details-row' });
+    previewRow.createEl('label', { text: '备注预览（表格、图片）' });
+    previewRow.createDiv({ cls: 'mw-details-preview' });
+
     const imageRow = form.createDiv({ cls: 'mw-details-row' });
     const imageLabel = imageRow.createEl('label', { text: '节点图片' });
     const imageList = imageRow.createDiv({ cls: 'mw-detail-images' });
@@ -472,6 +688,7 @@ export class MindmapView extends ItemView {
     if (!node) {
       empty?.show();
       form?.hide();
+      this.lastPreviewKey = '';
       return;
     }
     empty?.hide();
@@ -480,6 +697,7 @@ export class MindmapView extends ItemView {
     if (titleEl) titleEl.setText(node.title);
     const noteArea = panel.querySelector<HTMLTextAreaElement>('.mw-details-note');
     if (noteArea && document.activeElement !== noteArea) noteArea.value = node.note;
+    this.renderNotePreview(panel, node.id, node.note);
 
     const imageRow = panel.querySelector<HTMLElement>('.mw-detail-images')?.parentElement;
     const imageLabel = imageRow?.querySelector('label');
@@ -509,34 +727,153 @@ export class MindmapView extends ItemView {
     }
   }
 
+  /** 用 Obsidian 的 Markdown 渲染器展示备注，支持表格、图片、列表等格式 */
+  private renderNotePreview(panel: HTMLElement, nodeId: string, note: string): void {
+    const preview = panel.querySelector<HTMLElement>('.mw-details-preview');
+    if (!preview) return;
+    const key = `${nodeId}\u0000${note}`;
+    if (key === this.lastPreviewKey) return;
+    this.lastPreviewKey = key;
+    const nonce = ++this.previewNonce;
+    preview.empty();
+    if (!note.trim()) {
+      preview.createSpan({ cls: 'mw-details-preview-empty', text: '暂无备注' });
+      return;
+    }
+    const markdown = this.prepareNoteMarkdown(note);
+    void MarkdownRenderer.render(
+      this.app,
+      markdown,
+      preview,
+      this.currentFile?.path ?? '',
+      this,
+    ).then(() => {
+      if (nonce !== this.previewNonce) return;
+      this.decoratePreviewImages(preview);
+    });
+  }
+
+  /** 把备注里的相对图片路径换成 Obsidian 可显示的资源地址，内链图片保持原样 */
+  private prepareNoteMarkdown(note: string): string {
+    return note.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (match, alt: string, raw: string) => {
+      const clean = raw.trim().replace(/^<|>$/g, '').replace(/\s+"[^"]*"$/, '');
+      if (/^(https?:|data:|blob:)/i.test(clean)) return match;
+      const url = this.resolveImageUrl(clean);
+      if (url) return `![${alt}](${url})`;
+      // 相对路径里的 %20 解码后交给 Obsidian 自带渲染器，避免附件找不到
+      try {
+        const decoded = decodeURIComponent(clean);
+        if (decoded !== clean && this.resolveImageUrl(decoded)) {
+          return `![${alt}](${decoded})`;
+        }
+      } catch {
+        // 非法转义保持原样
+      }
+      return match;
+    });
+  }
+
+  /** 悬停节点时用 Obsidian 渲染备注，表格与图片直接呈现 */
+  private showHoverNote(
+    hoverNote: HTMLElement,
+    workspace: HTMLElement,
+    box: LayoutBox,
+    note: string,
+  ): void {
+    if (this.hoverTimer !== null) window.clearTimeout(this.hoverTimer);
+    const markdown = this.prepareNoteMarkdown(note);
+    const nonce = ++this.hoverNonce;
+    this.hoverTimer = window.setTimeout(() => {
+      hoverNote.empty();
+      void MarkdownRenderer.render(
+        this.app,
+        markdown,
+        hoverNote,
+        this.currentFile?.path ?? '',
+        this,
+      ).then(() => {
+        if (nonce !== this.hoverNonce) return;
+        this.decoratePreviewImages(hoverNote);
+      });
+      const noteWidth = 420;
+      const preferRight = this.panX + (box.x + box.w + 12) * this.zoom;
+      const preferLeft = this.panX + (box.x - noteWidth - 12) * this.zoom;
+      const maxLeft = Math.max(0, (workspace?.clientWidth ?? 1000) - noteWidth);
+      // 右侧放不下时改放节点左侧，避免浮窗压住当前节点
+      const left = preferRight <= maxLeft ? preferRight : preferLeft >= 0 ? preferLeft : maxLeft;
+      const top = this.panY + (box.y + 20) * this.zoom;
+      const maxTop = Math.max(0, (workspace?.clientHeight ?? 600) - 340);
+      hoverNote.style.left = `${Math.max(0, Math.min(left, maxLeft))}px`;
+      hoverNote.style.top = `${Math.max(0, Math.min(top, maxTop))}px`;
+      hoverNote.addClass('visible');
+    }, 260);
+  }
+
+  /** 预览区图片点击后放大查看 */
+  private decoratePreviewImages(preview: HTMLElement): void {
+    for (const el of preview.querySelectorAll('img')) {
+      if (el.tag !== 'img' && el.tagName !== 'IMG') continue;
+      el.addClass('mw-details-preview-img');
+      el.addEventListener('click', () => {
+        new ImagePreviewModal(this.app, el.getAttribute('src') || el.src, el.alt).open();
+      });
+    }
+  }
+
   private resolveImageUrl(raw: string): string | null {
     if (/^(https?:|data:|blob:)/i.test(raw)) return raw;
     const sourcePath = this.currentFile?.path ?? '';
+    let decoded = raw;
     try {
-      const linked = this.app.metadataCache.getFirstLinkpathDest(raw, sourcePath);
-      if (linked) return this.app.vault.getResourcePath(linked);
+      decoded = decodeURIComponent(raw);
     } catch {
-      // 交由下方路径拼接兜底
+      // URL 编码不完整时按原路径查找
+    }
+    const candidates = [raw, decoded].filter((item, index, arr) => arr.indexOf(item) === index);
+    for (const candidate of candidates) {
+      try {
+        const linked = this.app.metadataCache.getFirstLinkpathDest(candidate, sourcePath);
+        if (linked) return this.app.vault.getResourcePath(linked);
+      } catch {
+        // 交由下方路径拼接兜底
+      }
     }
     const folder = sourcePath.includes('/') ? sourcePath.slice(0, sourcePath.lastIndexOf('/') + 1) : '';
-    const candidate = raw.startsWith('./') ? folder + raw.slice(2) : raw.startsWith('/') ? raw.slice(1) : folder + raw;
-    const file = this.app.vault.getAbstractFileByPath(candidate);
-    if (file instanceof TFile) return this.app.vault.getResourcePath(file);
+    for (const candidate of candidates) {
+      const path = candidate.startsWith('./')
+        ? folder + candidate.slice(2)
+        : candidate.startsWith('/')
+          ? candidate.slice(1)
+          : folder + candidate;
+      const file = this.app.vault.getAbstractFileByPath(path);
+      if (file instanceof TFile) return this.app.vault.getResourcePath(file);
+    }
+    // 按文件名全库兜底，兼容 Obsidian 附件目录（如 asset/）与 %20 编码路径
+    const fileName = decoded.split('/').pop() ?? '';
+    if (fileName) {
+      try {
+        const found = this.app.vault.getFiles().find((item: TFile) => item.name === fileName);
+        if (found) return this.app.vault.getResourcePath(found);
+      } catch {
+        // 忽略测试或未就绪的 vault
+      }
+    }
     return null;
   }
 
   private bindCanvasEvents(viewport: HTMLElement, workspace: HTMLElement): void {
-    let pointerDown = false;
+    let mode: 'none' | 'pan' | 'marquee' = 'none';
     let moved = false;
     let startX = 0;
     let startY = 0;
     let origPanX = 0;
     let origPanY = 0;
     let suppressClick = false;
+    const marquee = workspace.createDiv({ cls: 'mw-marquee' });
 
     this.startPanHandler = event => {
       if (event.button !== 0) return;
-      pointerDown = true;
+      mode = 'pan';
       moved = false;
       startX = event.clientX;
       startY = event.clientY;
@@ -545,25 +882,50 @@ export class MindmapView extends ItemView {
     };
     viewport.addEventListener('mousedown', event => {
       const target = event.target as HTMLElement;
-      if (target.closest('.mw-details, button, textarea, input')) return;
-      this.startPanHandler?.(event);
+      if (target.closest('.mw-details, button, textarea, input, select, .mw-icon-picker')) return;
+      this.closeIconPicker();
+      if (this.spaceDown || event.altKey) {
+        this.startPanHandler?.(event);
+        return;
+      }
+      if (event.button !== 0) return;
+      mode = 'marquee';
+      moved = false;
+      startX = event.clientX;
+      startY = event.clientY;
+      marquee.removeClass('visible');
     });
     this.mouseMoveHandler = event => {
-      if (!pointerDown) return;
+      if (mode === 'none') return;
       const dx = event.clientX - startX;
       const dy = event.clientY - startY;
       if (!moved && Math.abs(dx) < 4 && Math.abs(dy) < 4) return;
       if (!moved) {
         moved = true;
-        viewport.addClass('dragging');
+        if (mode === 'pan') viewport.addClass('dragging');
+        else marquee.addClass('visible');
       }
-      this.panX = origPanX + dx;
-      this.panY = origPanY + dy;
-      this.applyTransform();
+      if (mode === 'pan') {
+        if (this.spaceDown) this.spacePanUsed = true;
+        this.panX = origPanX + dx;
+        this.panY = origPanY + dy;
+        this.applyTransform();
+      } else {
+        const wsRect = workspace.getBoundingClientRect();
+        marquee.style.left = `${Math.min(startX, event.clientX) - wsRect.left}px`;
+        marquee.style.top = `${Math.min(startY, event.clientY) - wsRect.top}px`;
+        marquee.style.width = `${Math.abs(dx)}px`;
+        marquee.style.height = `${Math.abs(dy)}px`;
+      }
     };
-    this.mouseUpHandler = () => {
-      if (!pointerDown) return;
-      pointerDown = false;
+    this.mouseUpHandler = event => {
+      if (mode === 'none') return;
+      if (mode === 'marquee') {
+        marquee.removeClass('visible');
+        if (moved) this.applyMarqueeSelection(startX, startY, event.clientX, event.clientY, viewport);
+        else this.clearSelection();
+      }
+      mode = 'none';
       if (moved) {
         suppressClick = true;
         viewport.removeClass('dragging');
@@ -595,15 +957,16 @@ export class MindmapView extends ItemView {
   }
 
   private handleWheel(event: WheelEvent): void {
-    if (event.shiftKey) {
-      this.panX -= event.deltaY + event.deltaX;
-      this.applyTransform();
-      event.preventDefault();
+    event.preventDefault();
+    if (event.ctrlKey || event.metaKey) {
+      const factor = event.deltaY < 0 ? 1.12 : 1 / 1.12;
+      this.setZoom(this.zoom * factor, event.clientX, event.clientY);
       return;
     }
-    event.preventDefault();
-    const factor = event.deltaY < 0 ? 1.12 : 1 / 1.12;
-    this.setZoom(this.zoom * factor, event.clientX, event.clientY);
+    // 与网页版一致：普通滚轮上下/左右平移画布，Ctrl + 滚轮才缩放
+    this.panX -= event.deltaX;
+    this.panY -= event.deltaY;
+    this.applyTransform();
   }
 
   private setZoom(nextZoom: number, clientX?: number, clientY?: number): void {
@@ -694,6 +1057,221 @@ export class MindmapView extends ItemView {
     });
   }
 
+  /** 空格只在导图视图为当前活动面板时接管，避免影响左侧 Markdown 编辑 */
+  private isViewActive(): boolean {
+    const active = this.app.workspace.activeLeaf?.view;
+    return !active || active === this;
+  }
+
+  private isTyping(event: KeyboardEvent): boolean {
+    if (this.editingNodeId !== null) return true;
+    const target = event.target as HTMLElement | null;
+    const active =
+      typeof document !== 'undefined' ? (document.activeElement as HTMLElement | null) : null;
+    const editable = 'input, textarea, select, [contenteditable="true"]';
+    return Boolean(target?.closest(editable) || active?.closest(editable));
+  }
+
+  /** 只有按住空格准备平移画布时才显示手掌光标，平时是框选十字光标 */
+  private syncSpaceCursor(): void {
+    const viewport = this.contentEl.querySelector<HTMLElement>('.mw-viewport');
+    viewport?.toggleClass('space-pan', this.spaceDown);
+  }
+
+  /** 空格键轻按：展开 / 折叠当前选中节点；按住空格拖动则平移画布 */
+  private toggleSelectedFold(): void {
+    const root = this.tree;
+    const node = root ? findNode(root, this.selectedId) : null;
+    if (!node || node.level === 0 || node.children.length === 0) return;
+    const shown = areChildrenVisible(node, node.level, this.getFoldState());
+    if (shown) {
+      this.collapsedIds.add(node.id);
+      this.expandedIds.delete(node.id);
+    } else {
+      this.revealNode(node.id);
+    }
+    void this.render();
+  }
+
+  private selectNode(id: string, node: MindNode, additive = false): void {
+    if (additive) {
+      if (this.selectedIds.has(id)) this.selectedIds.delete(id);
+      else this.selectedIds.add(id);
+      this.selectedId = id;
+    } else {
+      this.selectedId = id;
+      this.selectedIds = new Set([id]);
+    }
+    this.syncSelectionClasses();
+    const el = this.contentEl
+      .querySelector<HTMLElement>('.mw-stage')
+      ?.querySelector<HTMLElement>(`.mw-node[data-node-id="${id}"]`);
+    if (el) this.ensureNodeInView(el);
+    this.updateDetailsPanel();
+    this.updateNodeActions();
+    this.locateNodeInDocument(node);
+  }
+
+  private clearSelection(): void {
+    if (this.selectedIds.size === 0 && !this.selectedId) return;
+    this.selectedId = '';
+    this.selectedIds.clear();
+    this.syncSelectionClasses();
+    this.updateDetailsPanel();
+    this.updateNodeActions();
+  }
+
+  private syncSelectionClasses(): void {
+    const active = this.selectedIds.size > 0 ? this.selectedIds : new Set([this.selectedId]);
+    const stage = this.contentEl.querySelector<HTMLElement>('.mw-stage');
+    stage?.querySelectorAll<HTMLElement>('.mw-node').forEach(el => {
+      el.toggleClass('selected', active.has(el.dataset.nodeId ?? ''));
+    });
+  }
+
+  /** 框选：把鼠标拖出的矩形换算到画布坐标，命中所有相交的节点 */
+  private applyMarqueeSelection(
+    startX: number,
+    startY: number,
+    endX: number,
+    endY: number,
+    viewport: HTMLElement,
+  ): void {
+    const rect = viewport.getBoundingClientRect();
+    const left = (Math.min(startX, endX) - rect.left - this.panX) / this.zoom;
+    const right = (Math.max(startX, endX) - rect.left - this.panX) / this.zoom;
+    const top = (Math.min(startY, endY) - rect.top - this.panY) / this.zoom;
+    const bottom = (Math.max(startY, endY) - rect.top - this.panY) / this.zoom;
+    const hits = this.visibleBoxes.filter(
+      box =>
+        box.node.level > 0 &&
+        box.x < right &&
+        box.x + box.w > left &&
+        box.y - box.h / 2 < bottom &&
+        box.y + box.h / 2 > top,
+    );
+    this.selectedIds = new Set(hits.map(box => box.node.id));
+    this.selectedId = hits[hits.length - 1]?.node.id ?? '';
+    this.syncSelectionClasses();
+    this.updateDetailsPanel();
+    this.updateNodeActions();
+    if (this.selectedId) {
+      const node = this.tree ? findNode(this.tree, this.selectedId) : null;
+      if (node) this.locateNodeInDocument(node);
+    }
+  }
+
+  /** 方向键在节点间移动：上下按显示顺序，左回父节点，右进入首个子节点 */
+  private navigate(key: string): void {
+    const root = this.tree;
+    const boxes = this.visibleBoxes;
+    if (!root || boxes.length === 0) return;
+    const index = boxes.findIndex(box => box.node.id === this.selectedId);
+    if (key === 'ArrowUp' || key === 'ArrowDown') {
+      const next = index < 0
+        ? 0
+        : Math.min(boxes.length - 1, Math.max(0, index + (key === 'ArrowDown' ? 1 : -1)));
+      this.selectNode(boxes[next].node.id, boxes[next].node);
+      return;
+    }
+    if (key === 'ArrowLeft') {
+      const parent = findParent(root, this.selectedId);
+      if (parent) this.selectNode(parent.id, parent);
+      return;
+    }
+    if (key === 'ArrowRight') {
+      const full = findNode(root, this.selectedId);
+      if (!full || full.children.length === 0) return;
+      const firstId = full.children[0].id;
+      const shown = boxes.find(box => box.node.id === firstId);
+      if (shown) {
+        this.selectNode(firstId, shown.node);
+      } else {
+        this.revealNode(full.id);
+        void this.render().then(() => {
+          const next = this.visibleBoxes.find(box => box.node.id === firstId);
+          if (next) this.selectNode(firstId, next.node);
+        });
+      }
+    }
+  }
+
+  private copySelected(cut: boolean): void {
+    const root = this.tree;
+    const file = this.currentFile;
+    if (!root || !file) {
+      new Notice('请先选中一个节点');
+      return;
+    }
+    const ids = this.selectedIds.size > 0 && this.selectedIds.has(this.selectedId)
+      ? [...this.selectedIds]
+      : this.selectedId ? [this.selectedId] : [];
+    const nodes = ids
+      .map(id => findNode(root, id))
+      .filter((node): node is MindNode => Boolean(node && node.level > 0))
+      .sort((a, b) => a.lineStart - b.lineStart);
+    const topNodes = nodes.filter(
+      node => !nodes.some(other => other.id !== node.id && node.id.startsWith(`${other.id}.`)),
+    );
+    if (topNodes.length === 0) {
+      new Notice('请先选中一个节点');
+      return;
+    }
+    void (async () => {
+      const text = await this.app.vault.read(file);
+      const lines = text.split(/\r?\n/);
+      this.clipboardText = topNodes
+        .map(node => lines.slice(node.lineStart, node.lineEnd).join('\n').trimEnd())
+        .join('\n\n');
+      this.clipboardCut = cut;
+      if (cut) {
+        this.applyEdit(value => {
+          let result = value;
+          for (const node of [...topNodes].reverse()) result = deleteNode(result, node.id);
+          return result;
+        });
+        this.clearSelection();
+      }
+      const suffix = topNodes.length > 1 ? `${topNodes.length} 个节点` : '节点及其子节点';
+      new Notice(
+        cut
+          ? `已剪切${suffix}（选中目标后按 Ctrl+V 粘贴为子节点）`
+          : `已复制${suffix}（选中目标后按 Ctrl+V 粘贴为子节点）`,
+      );
+    })();
+  }
+
+  private pasteClipboard(): void {
+    if (!this.clipboardText) {
+      new Notice('还没有复制过节点');
+      return;
+    }
+    const root = this.tree;
+    const parent = root ? findNode(root, this.selectedId) : null;
+    if (!parent) {
+      new Notice('请先选中一个节点作为粘贴位置');
+      return;
+    }
+    const block = this.clipboardText;
+    const asChild = this.clipboardCut;
+    const copiedTitle = findNode(parseMarkdownToTree(block), '0')?.title ?? '';
+    this.revealNode(parent.id);
+    this.applyEdit(text => pasteNodeBlock(text, parent.id, block), () => {
+      const current = this.tree;
+      const target = current ? findNode(current, parent.id) : null;
+      const pasted = target && copiedTitle
+        ? [...target.children].reverse().find(item => item.title === copiedTitle)
+        : null;
+      if (pasted && current) {
+        this.selectNode(pasted.id, pasted);
+      } else {
+        const el = this.contentEl.querySelector<HTMLElement>(`.mw-node[data-node-id="${parent.id}"]`);
+        if (el) this.ensureNodeInView(el);
+      }
+      if (asChild) this.clipboardText = '';
+    });
+  }
+
   private async render(): Promise<void> {
     // 正在节点内输入时重绘会清掉输入框，先跳过
     if (this.editingNodeId !== null) return;
@@ -735,6 +1313,7 @@ export class MindmapView extends ItemView {
 
     const layout = computeLayout(root);
     const boxes: LayoutBox[] = layout.boxes;
+    this.visibleBoxes = boxes;
     const edges = layout.edges;
     this.layoutWidth = layout.width;
     this.layoutHeight = layout.height;
@@ -766,7 +1345,12 @@ export class MindmapView extends ItemView {
 
     for (const box of boxes) {
       const el = stage.createDiv({ cls: `mw-node level-${Math.min(box.node.level, 5)}` });
-      if (box.node.id === this.selectedId) el.addClass('selected');
+      if (
+        this.selectedIds.has(box.node.id) ||
+        (this.selectedIds.size === 0 && box.node.id === this.selectedId)
+      ) {
+        el.addClass('selected');
+      }
       el.dataset.nodeId = box.node.id;
       el.style.left = `${box.x}px`;
       el.style.top = `${box.y - box.h / 2}px`;
@@ -774,7 +1358,10 @@ export class MindmapView extends ItemView {
       el.style.height = `${box.h}px`;
 
       const title = el.createDiv({ cls: 'mw-node-title' });
-      title.setText(box.node.title);
+      if (box.node.icon) {
+        title.createSpan({ cls: 'mw-node-icon', text: box.node.icon, attr: { title: '节点图标' } });
+      }
+      title.createSpan({ text: box.node.title });
       const meta = el.createDiv({ cls: 'mw-node-meta' });
       if (box.node.note) meta.createSpan({ text: '📝', title: '含备注' });
       if (box.node.images.length > 0) {
@@ -787,12 +1374,7 @@ export class MindmapView extends ItemView {
           this.suppressNodeClick = false;
           return;
         }
-        this.selectedId = box.node.id;
-        stage.querySelectorAll('.mw-node.selected').forEach(item => item.removeClass('selected'));
-        el.addClass('selected');
-        this.updateDetailsPanel();
-        this.updateNodeActions();
-        this.locateNodeInDocument(box.node);
+        this.selectNode(box.node.id, box.node, event.shiftKey);
       });
       el.addEventListener('dblclick', event => {
         event.stopPropagation();
@@ -808,36 +1390,21 @@ export class MindmapView extends ItemView {
         if (event.button !== 0 || this.editingNodeId !== null) return;
         event.stopPropagation();
         event.preventDefault();
-        if (event.altKey) {
+        if (this.spaceDown || event.altKey) {
           this.startPanHandler?.(event);
           return;
         }
         this.beginNodeDrag(event, box.node.id, box.node.title, boxes, stage, viewport);
       });
       el.addEventListener('mouseenter', () => {
-        if (!hoverNote || !box.node.note) return;
-        if (this.hoverTimer !== null) window.clearTimeout(this.hoverTimer);
-        const preview = box.node.note
-          .replace(/!\[\[[^\]]+\]\]/g, '[图片]')
-          .replace(/!\[[^\]]*\]\([^)]+\)/g, '[图片]')
-          .replace(/[#*`>]/g, '')
-          .replace(/\s+/g, ' ')
-          .trim();
-        if (!preview) return;
-        this.hoverTimer = window.setTimeout(() => {
-          hoverNote.setText(preview.length > 180 ? preview.slice(0, 180) + '…' : preview);
-          const left = this.panX + (box.x + box.w + 12) * this.zoom;
-          const top = this.panY + (box.y + 20) * this.zoom;
-          const maxLeft = Math.max(0, (workspace?.clientWidth ?? 1000) - 270);
-          const maxTop = Math.max(0, (workspace?.clientHeight ?? 600) - 90);
-          hoverNote.style.left = `${Math.max(0, Math.min(left, maxLeft))}px`;
-          hoverNote.style.top = `${Math.max(0, Math.min(top, maxTop))}px`;
-          hoverNote.addClass('visible');
-        }, 300);
+        if (!hoverNote || !box.node.note.trim()) return;
+        this.showHoverNote(hoverNote, workspace, box, box.node.note);
       });
       el.addEventListener('mouseleave', () => {
+        if (!hoverNote) return;
         if (this.hoverTimer !== null) window.clearTimeout(this.hoverTimer);
-        hoverNote?.removeClass('visible');
+        // 留出时间让鼠标移到浮窗里查看表格、图片或点击放大
+        this.hoverTimer = window.setTimeout(() => hoverNote.removeClass('visible'), 240);
       });
 
       // 折叠/展开小圆点：只影响当前节点这一支
@@ -873,6 +1440,7 @@ export class MindmapView extends ItemView {
     const node = root ? findNode(root, nodeId) : null;
     if (!node || node.level === 0) return;
     this.selectedId = nodeId;
+    this.selectedIds = new Set([nodeId]);
     this.editingNodeId = nodeId;
 
     const stage = this.contentEl.querySelector<HTMLElement>('.mw-stage');
@@ -1036,7 +1604,7 @@ export class MindmapView extends ItemView {
     const root = this.tree;
     const node = root ? findNode(root, this.selectedId) : null;
     if (!node || node.level === 0) {
-      new Notice('请先选中一个标题节点（双击节点也可改名）');
+      new Notice('请先选中一个节点（双击节点也可改名）');
       return;
     }
     this.beginInlineEdit(node.id);
@@ -1081,6 +1649,9 @@ export class MindmapView extends ItemView {
     menu.addItem(item => item.setTitle('新增子节点').setIcon('plus').onClick(() => this.addChildNode()));
     menu.addItem(item => item.setTitle('新增同级节点').setIcon('plus').onClick(() => this.addSiblingNode()));
     menu.addItem(item => item.setTitle('重命名').setIcon('pencil').onClick(() => this.renameSelected()));
+    menu.addItem(item => item.setTitle('设置图标').setIcon('image').onClick(() => {
+      this.iconPickerEl?.addClass('visible');
+    }));
     menu.addItem(item => item.setTitle('上移').setIcon('arrow-up').onClick(() => {
       this.applyEdit(text => moveNode(text, nodeId, 'up'));
     }));
@@ -1103,6 +1674,10 @@ export class MindmapView extends ItemView {
     viewport: HTMLElement | null,
   ): void {
     if (this.editingNodeId !== null) return;
+    // 按住已多选的节点时，整批一起拖动；否则只拖当前这一个
+    const dragIds = this.selectedIds.has(nodeId) ? [...this.selectedIds] : [nodeId];
+    const isSelfOrChild = (id: string): boolean =>
+      dragIds.some(source => id === source || id.startsWith(`${source}.`));
     const startX = event.clientX;
     const startY = event.clientY;
     let dragging = false;
@@ -1123,7 +1698,7 @@ export class MindmapView extends ItemView {
         this.suppressNodeClick = true;
         ghost = document.createElement('div');
         ghost.className = 'mw-drag-ghost';
-        ghost.textContent = title;
+        ghost.textContent = dragIds.length > 1 ? `${title} 等 ${dragIds.length} 个节点` : title;
         document.body.appendChild(ghost);
         document.body.classList.add('mw-node-dragging');
       }
@@ -1137,14 +1712,20 @@ export class MindmapView extends ItemView {
       const rect = viewport.getBoundingClientRect();
       const contentX = (moveEvent.clientX - rect.left - this.panX) / this.zoom;
       const contentY = (moveEvent.clientY - rect.top - this.panY) / this.zoom;
-      const hit = boxes.find(
-        box =>
-          contentX >= box.x - 6 &&
-          contentX <= box.x + box.w + 6 &&
-          contentY >= box.y - box.h / 2 - 6 &&
-          contentY <= box.y + box.h / 2 + 6,
-      );
-      if (hit && hit.node.id !== nodeId) {
+      // 磁吸最近节点：靠近 20px 内即可命中，不再要求正好压在节点上
+      let hit: LayoutBox | null = null;
+      let bestDist = Number.POSITIVE_INFINITY;
+      for (const box of boxes) {
+        if (isSelfOrChild(box.node.id)) continue;
+        const dx = Math.max(box.x - contentX, 0, contentX - (box.x + box.w));
+        const dy = Math.max(box.y - box.h / 2 - contentY, 0, contentY - (box.y + box.h / 2));
+        const dist = Math.hypot(dx, dy);
+        if (dist <= 20 && dist < bestDist) {
+          bestDist = dist;
+          hit = box;
+        }
+      }
+      if (hit) {
         const target = stage.querySelector<HTMLElement>(`.mw-node[data-node-id="${hit.node.id}"]`);
         if (target) {
           const ratio = (contentY - (hit.y - hit.h / 2)) / Math.max(1, hit.h);
@@ -1163,11 +1744,11 @@ export class MindmapView extends ItemView {
       const targetId = dragging && dropEl?.dataset.nodeId ? dropEl.dataset.nodeId : null;
       const pos = dropPos;
       clearDrop();
-      if (!targetId || targetId === nodeId || targetId.startsWith(`${nodeId}.`)) return;
+      if (!targetId || isSelfOrChild(targetId)) return;
       // 拖成子节点时先展开目标分支，让刚放进去的子节点立刻可见
       if (pos === 'child') this.revealNode(targetId);
-      this.applyEdit(text => relocateNode(text, nodeId, targetId, pos), () => {
-        this.focusMovedNode(targetId, pos, title);
+      this.applyEdit(text => relocateNodes(text, dragIds, targetId, pos), () => {
+        this.focusMovedNodes(dragIds.length, targetId, pos);
       });
     };
     window.addEventListener('mousemove', onMove);
@@ -1176,45 +1757,62 @@ export class MindmapView extends ItemView {
 
   private deleteSelected(): void {
     const root = this.tree;
-    const node = root ? findNode(root, this.selectedId) : null;
-    if (!node || node.level === 0) {
+    if (!root) return;
+    const ids = this.selectedIds.size > 0 && this.selectedIds.has(this.selectedId)
+      ? [...this.selectedIds]
+      : this.selectedId ? [this.selectedId] : [];
+    const nodes = ids
+      .map(id => findNode(root, id))
+      .filter((node): node is MindNode => Boolean(node && node.level > 0))
+      .sort((a, b) => a.lineStart - b.lineStart);
+    const topNodes = nodes.filter(
+      node => !nodes.some(other => other.id !== node.id && node.id.startsWith(`${other.id}.`)),
+    );
+    if (topNodes.length === 0) {
       new Notice('请先选中要删除的标题节点');
       return;
     }
-    this.applyEdit(text => deleteNode(text, node.id));
+    this.applyEdit(text => {
+      let result = text;
+      for (const node of [...topNodes].reverse()) result = deleteNode(result, node.id);
+      return result;
+    });
+    this.clearSelection();
   }
 
-  /** 拖拽后选中并定位被移动的节点，让改动一眼可见 */
-  private focusMovedNode(targetId: string, pos: 'before' | 'after' | 'child', title: string): void {
+  /** 拖拽后选中并定位被移动的节点（多选时整批保持选中），让改动一眼可见 */
+  private focusMovedNodes(count: number, targetId: string, pos: 'before' | 'after' | 'child'): void {
     const root = this.tree;
     if (!root) return;
     const target = findNode(root, targetId);
     if (!target) return;
     const effective: 'before' | 'after' | 'child' =
       pos === 'child' || target.level === 0 ? 'child' : pos;
-    let moved: MindNode | null = null;
+    let moved: MindNode[] = [];
     if (effective === 'child') {
-      moved = [...target.children].reverse().find(node => node.title === title) ?? null;
+      moved = target.children.slice(-count);
     } else {
-      const walk = (node: MindNode): MindNode | null => {
-        for (let i = 0; i < node.children.length; i++) {
-          if (node.children[i].id === targetId) {
-            return node.children[i + (pos === 'after' ? 1 : -1)] ?? null;
-          }
-          const found = walk(node.children[i]);
-          if (found) return found;
+      const walk = (node: MindNode): MindNode[] => {
+        const index = node.children.findIndex(child => child.id === targetId);
+        if (index >= 0) {
+          return effective === 'after'
+            ? node.children.slice(index + 1, index + 1 + count)
+            : node.children.slice(Math.max(0, index - count), index);
         }
-        return null;
+        for (const child of node.children) {
+          const found = walk(child);
+          if (found.length > 0) return found;
+        }
+        return [];
       };
       moved = walk(root);
     }
-    if (!moved) return;
-    this.selectedId = moved.id;
-    const el = this.contentEl.querySelector<HTMLElement>(`.mw-node[data-node-id="${moved.id}"]`);
-    if (el) {
-      el.addClass('selected');
-      this.ensureNodeInView(el);
-    }
+    if (moved.length === 0) return;
+    this.selectedIds = new Set(moved.map(node => node.id));
+    this.selectedId = moved[0].id;
+    this.syncSelectionClasses();
+    const el = this.contentEl.querySelector<HTMLElement>(`.mw-node[data-node-id="${moved[0].id}"]`);
+    if (el) this.ensureNodeInView(el);
     this.updateDetailsPanel();
     this.updateNodeActions();
   }
