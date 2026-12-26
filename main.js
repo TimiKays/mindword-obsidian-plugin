@@ -404,12 +404,7 @@ var ImagePreviewModal = class extends import_obsidian.Modal {
   onOpen() {
     this.titleEl.setText(this.caption || "\u56FE\u7247\u9884\u89C8");
     const wrap = this.contentEl.createDiv({ cls: "mw-image-preview" });
-    const img = wrap.createEl("img", { attr: { src: this.url, alt: this.caption } });
-    img.style.maxWidth = "100%";
-    img.style.maxHeight = "78vh";
-    img.style.objectFit = "contain";
-    img.style.display = "block";
-    img.style.margin = "0 auto";
+    wrap.createEl("img", { cls: "mw-image-preview-img", attr: { src: this.url, alt: this.caption } });
   }
   onClose() {
     this.contentEl.empty();
@@ -656,8 +651,6 @@ var MindmapView = class extends import_obsidian.ItemView {
   clearLineFlash() {
     for (const el of this.highlightedLines) {
       el.removeClass("mw-locate-line");
-      el.style.removeProperty("background-color");
-      el.style.removeProperty("box-shadow");
     }
     this.highlightedLines = [];
   }
@@ -703,8 +696,6 @@ var MindmapView = class extends import_obsidian.ItemView {
       const el = findLine();
       if (!el)
         return;
-      el.style.setProperty("background-color", "rgba(255, 193, 7, 0.5)", "important");
-      el.style.setProperty("box-shadow", "inset 4px 0 0 #e69500", "important");
       el.addClass("mw-locate-line");
       this.highlightedLines = [el];
     };

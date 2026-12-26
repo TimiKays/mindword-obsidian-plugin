@@ -1,6 +1,6 @@
 {
   "name": "mindword-obsidian-plugin",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "View and edit mind maps inside Obsidian notes",
   "main": "main.js",
   "scripts": {

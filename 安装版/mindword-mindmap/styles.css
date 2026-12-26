@@ -418,27 +418,35 @@
   text-align: center;
 }
 
-/* 导图联动定位时，给对应标题行加独立底色高亮，不依赖主题与焦点 */
-.cm-editor:not(.cm-focused) .cm-selectionBackground {
-  background-color: var(--text-selection, rgba(47, 111, 237, 0.35)) !important;
+.mw-image-preview-img {
+  display: block;
+  max-width: 100%;
+  max-height: 78vh;
+  object-fit: contain;
+  margin: 0 auto;
 }
 
-.mw-locate-line {
-  background-color: rgba(255, 193, 7, 0.42) !important;
-  box-shadow: inset 3px 0 0 #e69500;
+/* 导图联动定位时，给对应标题行加独立底色高亮，不依赖主题与焦点 */
+.obsidian .cm-editor:not(.cm-focused) .cm-selectionBackground {
+  background-color: var(--text-selection, rgba(47, 111, 237, 0.35));
+}
+
+.cm-editor .cm-line.mw-locate-line {
+  background-color: rgba(255, 193, 7, 0.5);
+  box-shadow: inset 4px 0 0 #e69500;
   border-radius: 3px;
   color: inherit;
   transition: background-color 0.4s ease;
 }
 
-.theme-dark .mw-locate-line {
-  background-color: rgba(255, 193, 7, 0.28) !important;
+.theme-dark .cm-editor .cm-line.mw-locate-line {
+  background-color: rgba(255, 193, 7, 0.28);
 }
 
 /* 拖拽节点移动时的跟随提示与落点指示 */
-.mw-node-dragging,
-.mw-node-dragging * {
-  cursor: grabbing !important;
+.mw-mindmap-root .mw-node-dragging,
+.mw-mindmap-root .mw-node-dragging * {
+  cursor: grabbing;
 }
 
 .mw-drag-ghost {
