@@ -31,11 +31,20 @@
   flex-shrink: 0;
 }
 
+.mw-toolbar-top {
+  border-bottom: none;
+  padding-bottom: 2px;
+}
+
+.mw-toolbar-bottom {
+  padding-top: 2px;
+  justify-content: flex-end;
+}
+
 .mw-toolbar-title {
   font-size: 12px;
   font-weight: 600;
   color: var(--text-muted);
-  margin-right: auto;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -444,8 +453,8 @@
 }
 
 /* 拖拽节点移动时的跟随提示与落点指示 */
-.mw-mindmap-root .mw-node-dragging,
-.mw-mindmap-root .mw-node-dragging * {
+.mw-node-dragging,
+.mw-node-dragging * {
   cursor: grabbing;
 }
 
@@ -499,29 +508,74 @@
   z-index: 5;
 }
 
+/* 底部浮出的单节点操作条：平时隐藏，选中节点时才出现 */
+.mw-node-actions {
+  position: absolute;
+  left: 50%;
+  bottom: 10px;
+  transform: translateX(-50%);
+  display: none;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 8px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 8px;
+  background: var(--mw-panel-bg);
+  box-shadow: 0 3px 12px rgba(30, 50, 80, 0.12);
+  z-index: 12;
+}
+
+.mw-node-actions.visible {
+  display: flex;
+}
+
+/* 编辑中的节点直接变成大输入框，尺寸由输入框撑开，避免位置偏移 */
+.mw-node.editing {
+  z-index: 30;
+  width: auto;
+  height: auto;
+  min-width: 300px;
+  padding: 0;
+  align-items: stretch;
+  justify-content: flex-start;
+  overflow: visible;
+  border-color: var(--interactive-accent, #2f6fed);
+  box-shadow: 0 4px 18px rgba(30, 50, 80, 0.22);
+}
+
+.mw-node.editing .mw-node-title,
+.mw-node.editing .mw-node-meta {
+  display: none;
+}
+
 .mw-node-input {
   display: block;
-  width: 100%;
-  min-width: 0;
+  width: 300px;
+  min-width: 260px;
+  max-width: 460px;
   box-sizing: border-box;
-  padding: 0;
+  padding: 6px 8px;
   margin: 0;
   border: none;
-  border-bottom: 1px dashed var(--interactive-accent, #2f6fed);
-  border-radius: 0;
+  border-radius: 4px;
   background: transparent;
-  box-shadow: none;
-  outline: none;
   color: inherit;
   font-family: var(--font-ui-serif), var(--font-interface);
-  font-size: 12px;
-  line-height: 16px;
-  height: 16px;
+  font-size: 13px;
+  line-height: 20px;
+  height: auto;
+  resize: none;
+  overflow: hidden;
+  white-space: pre-wrap;
+  word-break: break-word;
   caret-color: var(--interactive-accent, #2f6fed);
 }
 
+.mw-node-input.wide {
+  width: 440px;
+}
+
 .mw-node-input:focus {
-  border-color: var(--interactive-accent, #2f6fed);
-  box-shadow: none;
   outline: none;
+  box-shadow: none;
 }

@@ -202,6 +202,19 @@ inputOf(cancelId).dispatch('keydown', { key: 'Escape' });
 await new Promise(resolve => setTimeout(resolve, 0));
 assert.equal(vault.text, textBeforeAdd, '取消新增应删掉占位节点');
 
+// 3.5 第二层级添加同级且后面还有同级：必须进入新节点本身，不因编号顺延误认旧节点
+await view.render();
+view.selectedId = '0.0'; // 第二层级 A，后面还有同级的 B
+const beforeLevel2 = vault.text;
+await view.addSiblingNode();
+const level2Id = view.editingNodeId;
+assert.ok(level2Id && inputOf(level2Id), '第二层级新增同级后应自动进入编辑');
+assert.equal(inputOf(level2Id).value, '新节点', '应编辑新节点，而不是顺延后的旧节点');
+assert.ok(vault.text.includes('## B'), '后续同级节点应保留');
+inputOf(level2Id).dispatch('keydown', { key: 'Escape' });
+await new Promise(resolve => setTimeout(resolve, 0));
+assert.equal(vault.text, beforeLevel2, '取消后应恢复原文');
+
 // 4. 双击节点直接改名，不再弹窗
 await view.render();
 const nodeA = stage.querySelector('.mw-node[data-node-id="0.0"]');
@@ -225,4 +238,68 @@ blurInput.dispatch('blur');
 await new Promise(resolve => setTimeout(resolve, 0));
 assert.ok(vault.text.includes('## B改'), '点走失焦时也应保存');
 
-console.log('节点行内编辑测试：PASS（新增节点直接输入、双击改名、Enter/失焦保存、Esc 取消、快捷键不冲突）');
+// 6. 默认视图：展开到第 2 级、详情面板收起、单节点操作按钮移到底部
+const freshView = plugin.views[0].factory({ app });
+assert.equal(freshView.maxDepth, 2, '进入时默认展开到第 2 级');
+assert.equal(freshView.detailsVisible, false, '详情面板默认不显示');
+const ui = new FakeEl('div');
+const toolbar = ui.createDiv({ cls: 'mw-toolbar' });
+const workspace = ui.createDiv({ cls: 'mw-workspace' });
+freshView.buildNodeActions(workspace);
+assert.ok(!toolbar.querySelector('.mw-node-actions'), '单节点操作按钮不应出现在顶部工具栏');
+const bar = workspace.querySelector('.mw-node-actions');
+assert.ok(bar, '单节点操作按钮应放在画布底部');
+assert.equal(bar.querySelectorAll('button').length, 6);
+freshView.tree = parseHeadings('# 根\n## A\n');
+freshView.selectedId = '';
+freshView.updateNodeActions();
+assert.ok(!bar.classes.has('visible'), '未选中节点时底部操作条隐藏');
+freshView.selectedId = '0';
+freshView.updateNodeActions();
+assert.ok(bar.classes.has('visible'), '选中节点时底部操作条浮出');
+
+// 7. 编辑框默认更大，字多自动增高、变宽
+await view.render();
+const nodeLong = stage.querySelector('.mw-node[data-node-id="0.0"]');
+nodeLong.dispatch('dblclick');
+const bigInput = inputOf('0.0');
+assert.equal(bigInput.tag, 'textarea', '节点内编辑应使用多行文本框');
+assert.ok(bigInput.rows >= 4, '编辑框默认高度至少 4 行');
+const shortRows = bigInput.rows;
+bigInput.value = '这是一段很长的标题文字，'.repeat(12);
+bigInput.dispatch('input');
+assert.ok(bigInput.rows > shortRows, '字多时编辑框应自动增高');
+assert.ok(bigInput.classes.has('wide'), '字很多时编辑框应自动变宽');
+bigInput.dispatch('keydown', { key: 'Escape' });
+
+// 8. 工具栏分两行，视图控制按钮都在第二行
+freshView.contentEl = new FakeEl('div');
+freshView.buildToolbar();
+const topRow = freshView.contentEl.querySelector('.mw-toolbar-top');
+const bottomRow = freshView.contentEl.querySelector('.mw-toolbar-bottom');
+assert.ok(topRow && bottomRow, '工具栏应分成标题行与操作行');
+assert.equal(topRow.querySelectorAll('.mw-tool-btn').length, 0, '第一行只放标题');
+assert.ok(bottomRow.querySelectorAll('.mw-tool-btn').length >= 10, '层级、缩放等按钮全在第二行');
+
+// 9. 新增节点不抬高全局展开层级，编辑框与节点贴合无偏移
+view.maxDepth = 2;
+view.selectedId = '0.0';
+await view.addChildNode();
+assert.equal(view.maxDepth, 2, '新增节点不应把全局展开层级抬到第三级');
+const newEditId = view.editingNodeId;
+assert.ok(newEditId && inputOf(newEditId), '新节点应进入行内编辑');
+inputOf(newEditId).dispatch('keydown', { key: 'Escape' });
+await new Promise(resolve => setTimeout(resolve, 0));
+
+await view.render();
+const sized = stage.querySelector('.mw-node[data-node-id="0.0"]');
+sized.style.width = '120px';
+sized.style.height = '28px';
+sized.dispatch('dblclick');
+assert.equal(sized.style.width, '', '编辑时节点应释放固定宽度，让输入框贴合节点');
+assert.equal(sized.style.height, '', '编辑时节点应释放固定高度，让输入框贴合节点');
+inputOf('0.0').dispatch('keydown', { key: 'Escape' });
+assert.equal(sized.style.width, '120px', '结束编辑后应恢复节点宽度');
+assert.equal(sized.style.height, '28px', '结束编辑后应恢复节点高度');
+
+console.log('节点行内编辑测试：PASS（新增节点直接输入、各层级同级编号顺延定位、双击改名、Enter/失焦保存、Esc 取消、快捷键不冲突、大输入框自动撑高、底部操作条与默认视图、工具栏两行、展开层级与编辑框贴合）');
