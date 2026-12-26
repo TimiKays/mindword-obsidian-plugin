@@ -116,7 +116,7 @@ assert.deepEqual(calls[1], ['scrollIntoView', {
   to: { line: 17, ch: 4 },
 }]);
 assert.ok(lineEl.classes.has('mw-locate-line'), '目标行应加上独立高亮样式');
-assert.ok(lineEl.styles.has('background-color'), '目标行应写入内联底色');
+assert.equal(lineEl.styles.size, 0, '高亮样式应来自 CSS 类，不写死内联样式');
 linkedView.syncLocate = false;
 linkedView.locateNodeInDocument({ lineStart: 30 });
 assert.equal(calls.length, 2);
