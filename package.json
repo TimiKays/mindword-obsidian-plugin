@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "node esbuild.config.mjs",
     "build": "node esbuild.config.mjs production",
-    "test": "npm run build && node tests/run-tests.mjs && node tests/smoke-plugin.mjs"
+    "test": "npm run build && node tests/run-tests.mjs && node tests/smoke-plugin.mjs && node tests/inline-edit.mjs"
   },
   "keywords": ["obsidian", "mindmap", "markdown"],
   "devDependencies": {

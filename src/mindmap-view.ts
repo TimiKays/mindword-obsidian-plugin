@@ -36,49 +36,24 @@ export const MINDMAP_VIEW_TYPE = 'mindword-mindmap';
 const MIN_ZOOM = 0.25;
 const MAX_ZOOM = 2.5;
 
-class TextPromptModal extends Modal {
-  constructor(
-    app: App,
-    private titleText: string,
-    private initialValue: string,
-    private onSubmit: (value: string) => void,
-  ) {
-    super(app);
-  }
+function collectNodeIds(root: MindNode, out = new Set<string>()): Set<string> {
+  out.add(root.id);
+  for (const child of root.children) collectNodeIds(child, out);
+  return out;
+}
 
-  onOpen(): void {
-    const { contentEl, titleEl } = this;
-    titleEl.setText(this.titleText);
-    const input = contentEl.createEl('input', {
-      type: 'text',
-      cls: 'mw-input',
-      value: this.initialValue,
-    });
-    input.style.width = '100%';
-    const row = contentEl.createDiv({ cls: 'mw-modal-actions' });
-    const cancel = row.createEl('button', { text: '取消' });
-    const confirm = row.createEl('button', { text: '确定', cls: 'mod-cta' });
-    cancel.addEventListener('click', () => this.close());
-    confirm.addEventListener('click', () => {
-      const value = input.value.trim();
-      if (!value) {
-        new Notice('请输入节点名称');
-        return;
-      }
-      this.close();
-      this.onSubmit(value);
-    });
-    input.addEventListener('keydown', event => {
-      if (event.key === 'Enter') confirm.click();
-      if (event.key === 'Escape') this.close();
-    });
-    input.focus();
-    input.select();
-  }
-
-  onClose(): void {
-    this.contentEl.empty();
-  }
+/** 找出插入标题后新出现的节点编号，用于紧接着进入节点内编辑 */
+function findAddedNodeId(before: string, after: string): string | null {
+  const beforeIds = collectNodeIds(parseMarkdownToTree(before));
+  const walk = (node: MindNode): string | null => {
+    if (!beforeIds.has(node.id)) return node.id;
+    for (const child of node.children) {
+      const found = walk(child);
+      if (found) return found;
+    }
+    return null;
+  };
+  return walk(parseMarkdownToTree(after));
 }
 
 class ImagePreviewModal extends Modal {
@@ -124,6 +99,8 @@ export class MindmapView extends ItemView {
   private mouseUpHandler: () => void;
   private startPanHandler: ((event: MouseEvent) => void) | null = null;
   private suppressNodeClick = false;
+  private editingNodeId: string | null = null;
+  private suppressModifyRender = false;
 
   constructor(leaf: WorkspaceLeaf) {
     super(leaf);
@@ -166,6 +143,7 @@ export class MindmapView extends ItemView {
           this.currentFile = file;
           if (changed) {
             this.clearLineFlash();
+            this.editingNodeId = null;
             this.selectedId = '';
             this.collapsedIds.clear();
             this.expandedIds.clear();
@@ -180,7 +158,11 @@ export class MindmapView extends ItemView {
     );
     this.registerEvent(
       this.app.vault.on('modify', file => {
-        if (file instanceof TFile && this.currentFile?.path === file.path) {
+        if (
+          file instanceof TFile &&
+          this.currentFile?.path === file.path &&
+          !this.suppressModifyRender
+        ) {
           this.clearLineFlash();
           void this.render();
         }
@@ -207,6 +189,7 @@ export class MindmapView extends ItemView {
   private registerShortcuts(): void {
     this.scope = new Scope(this.app.scope);
     const guard = (event: KeyboardEvent): boolean =>
+      this.editingNodeId !== null ||
       Boolean((event.target as HTMLElement | null)?.closest('input, textarea, [contenteditable="true"]'));
     this.scope.register([], 'Tab', event => {
       if (guard(event)) return true;
@@ -244,7 +227,7 @@ export class MindmapView extends ItemView {
     const editButtons: Array<[string, string, () => void]> = [
       ['+ 子节点', '新增子节点（快捷键 Tab）', () => this.addChildNode()],
       ['+ 同级', '新增同级节点（快捷键 Enter）', () => this.addSiblingNode()],
-      ['重命名', '双击或按 F2 改名', () => this.renameSelected()],
+      ['重命名', '双击或按 F2 直接在节点里改名', () => this.renameSelected()],
       ['↑', '上移', () => this.applyEdit(text => moveNode(text, this.selectedId, 'up'))],
       ['↓', '下移', () => this.applyEdit(text => moveNode(text, this.selectedId, 'down'))],
       ['删除', '删除节点及其内容（快捷键 Delete）', () => this.deleteSelected()],
@@ -694,6 +677,8 @@ export class MindmapView extends ItemView {
   }
 
   private async render(): Promise<void> {
+    // 正在节点内输入时重绘会清掉输入框，先跳过
+    if (this.editingNodeId !== null) return;
     const file = this.currentFile;
     const titleEl = this.contentEl.querySelector('.mw-toolbar-title');
     if (!file) {
@@ -792,8 +777,7 @@ export class MindmapView extends ItemView {
       el.addEventListener('dblclick', event => {
         event.stopPropagation();
         if (box.node.level === 0) return;
-        this.selectedId = box.node.id;
-        this.renameSelected();
+        this.beginInlineEdit(box.node.id);
       });
       el.addEventListener('contextmenu', event => {
         event.preventDefault();
@@ -801,7 +785,7 @@ export class MindmapView extends ItemView {
         this.showNodeMenu(event, box.node.id);
       });
       el.addEventListener('mousedown', event => {
-        if (event.button !== 0) return;
+        if (event.button !== 0 || this.editingNodeId !== null) return;
         event.stopPropagation();
         event.preventDefault();
         if (event.altKey) {
@@ -863,6 +847,106 @@ export class MindmapView extends ItemView {
     }
   }
 
+  /** 直接在节点内部改名字，Enter 保存、Esc 取消，不再弹窗 */
+  private beginInlineEdit(nodeId: string, isNew = false): void {
+    const root = this.tree;
+    const node = root ? findNode(root, nodeId) : null;
+    if (!node || node.level === 0) return;
+    this.selectedId = nodeId;
+    this.editingNodeId = nodeId;
+
+    const stage = this.contentEl.querySelector<HTMLElement>('.mw-stage');
+    const el = stage?.querySelector<HTMLElement>(`.mw-node[data-node-id="${nodeId}"]`);
+    const titleEl = el?.querySelector<HTMLElement>('.mw-node-title');
+    if (!el || !titleEl) {
+      this.editingNodeId = null;
+      return;
+    }
+    stage?.querySelectorAll('.mw-node.selected').forEach(item => item.removeClass('selected'));
+    el.addClass('selected', 'editing');
+    this.updateDetailsPanel();
+
+    const originalTitle = node.title;
+    const input = el.createEl('input', {
+      type: 'text',
+      cls: 'mw-node-input',
+      value: originalTitle,
+      attr: { 'aria-label': '编辑节点名称' },
+    });
+    titleEl.hide();
+    let settled = false;
+    let composing = false;
+
+    const finish = (save: boolean): void => {
+      if (settled) return;
+      settled = true;
+      this.editingNodeId = null;
+      input.remove();
+      titleEl.show();
+      el.removeClass('editing');
+      if (!save && isNew) {
+        // 取消新增：把刚插入的占位节点删掉
+        this.applyEdit(text => deleteNode(text, nodeId));
+        return;
+      }
+      const value = input.value.trim() || originalTitle;
+      if (save && value !== originalTitle) {
+        this.applyEdit(text => renameNode(text, nodeId, value));
+      } else {
+        void this.render();
+      }
+    };
+
+    input.addEventListener('mousedown', event => event.stopPropagation());
+    input.addEventListener('dblclick', event => event.stopPropagation());
+    input.addEventListener('click', event => event.stopPropagation());
+    input.addEventListener('contextmenu', event => event.stopPropagation());
+    input.addEventListener('compositionstart', () => { composing = true; });
+    input.addEventListener('compositionend', () => {
+      composing = false;
+      if (!settled && document.activeElement !== input) finish(true);
+    });
+    input.addEventListener('keydown', event => {
+      event.stopPropagation();
+      if (composing || event.isComposing) return;
+      if (event.key === 'Enter' || event.key === 'Tab') {
+        event.preventDefault();
+        finish(true);
+      } else if (event.key === 'Escape') {
+        event.preventDefault();
+        finish(false);
+      }
+    });
+    input.addEventListener('blur', () => {
+      if (!composing) finish(true);
+    });
+    input.focus();
+    input.select();
+  }
+
+  /** 先插入占位标题，再让新节点进入行内输入状态 */
+  private async insertPlaceholder(transform: (text: string) => string): Promise<string | null> {
+    const file = this.currentFile;
+    if (!file) {
+      new Notice('请先打开一篇 Markdown 笔记');
+      return null;
+    }
+    const before = await this.app.vault.read(file);
+    const after = transform(before);
+    if (after === before) return null;
+    const newId = findAddedNodeId(before, after);
+    await this.writeAndRender(file, after);
+    return newId;
+  }
+
+  private revealNode(nodeId: string, depth: number): void {
+    this.expandedIds.add(nodeId);
+    this.collapsedIds.delete(nodeId);
+    if (this.maxDepth !== Number.POSITIVE_INFINITY) {
+      this.maxDepth = Math.max(this.maxDepth, depth);
+    }
+  }
+
   private renameSelected(): void {
     const root = this.tree;
     const node = root ? findNode(root, this.selectedId) : null;
@@ -870,33 +954,34 @@ export class MindmapView extends ItemView {
       new Notice('请先选中一个标题节点（双击节点也可改名）');
       return;
     }
-    new TextPromptModal(this.app, '重命名节点', node.title, value => {
-      this.applyEdit(text => renameNode(text, node.id, value));
-    }).open();
+    this.beginInlineEdit(node.id);
   }
 
-  private addChildNode(): void {
+  private async addChildNode(): Promise<void> {
     const root = this.tree;
     const parent = root ? findNode(root, this.selectedId) : null;
     if (!parent) {
       new Notice('请先选中一个节点');
       return;
     }
-    new TextPromptModal(this.app, '新增子节点', '', value => {
-      this.applyEdit(text => insertChildNode(text, parent.id, value));
-    }).open();
+    this.revealNode(parent.id, parent.level + 2);
+    const newId = await this.insertPlaceholder(text => insertChildNode(text, parent.id, '新节点'));
+    if (newId) this.beginInlineEdit(newId, true);
   }
 
-  private addSiblingNode(): void {
+  private async addSiblingNode(): Promise<void> {
     const root = this.tree;
     const node = root ? findNode(root, this.selectedId) : null;
     if (!node) {
       new Notice('请先选中一个节点');
       return;
     }
-    new TextPromptModal(this.app, '新增同级节点', '', value => {
-      this.applyEdit(text => insertSiblingNode(text, node.id, value));
-    }).open();
+    if (node.level > 0) {
+      const parentId = node.id.slice(0, node.id.lastIndexOf('.'));
+      this.revealNode(parentId, node.level + 1);
+    }
+    const newId = await this.insertPlaceholder(text => insertSiblingNode(text, node.id, '新节点'));
+    if (newId) this.beginInlineEdit(newId, true);
   }
 
   private showNodeMenu(event: MouseEvent, nodeId: string): void {
@@ -932,6 +1017,7 @@ export class MindmapView extends ItemView {
     stage: HTMLElement,
     viewport: HTMLElement | null,
   ): void {
+    if (this.editingNodeId !== null) return;
     const startX = event.clientX;
     const startY = event.clientY;
     let dragging = false;
@@ -1022,8 +1108,18 @@ export class MindmapView extends ItemView {
         new Notice('没有可执行的改动');
         return;
       }
+      await this.writeAndRender(file, after);
+    })();
+  }
+
+  /** 插件自己写回文件时只重绘一次，避免重复渲染打断行内编辑 */
+  private async writeAndRender(file: TFile, after: string): Promise<void> {
+    this.suppressModifyRender = true;
+    try {
       await this.app.vault.modify(file, after);
       await this.render();
-    })();
+    } finally {
+      this.suppressModifyRender = false;
+    }
   }
 }

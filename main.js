@@ -375,48 +375,26 @@ function zoomAtTransform(view, nextZoom, vx, vy, minZoom, maxZoom) {
 var MINDMAP_VIEW_TYPE = "mindword-mindmap";
 var MIN_ZOOM = 0.25;
 var MAX_ZOOM = 2.5;
-var TextPromptModal = class extends import_obsidian.Modal {
-  constructor(app, titleText, initialValue, onSubmit) {
-    super(app);
-    this.titleText = titleText;
-    this.initialValue = initialValue;
-    this.onSubmit = onSubmit;
-  }
-  onOpen() {
-    const { contentEl, titleEl } = this;
-    titleEl.setText(this.titleText);
-    const input = contentEl.createEl("input", {
-      type: "text",
-      cls: "mw-input",
-      value: this.initialValue
-    });
-    input.style.width = "100%";
-    const row = contentEl.createDiv({ cls: "mw-modal-actions" });
-    const cancel = row.createEl("button", { text: "\u53D6\u6D88" });
-    const confirm = row.createEl("button", { text: "\u786E\u5B9A", cls: "mod-cta" });
-    cancel.addEventListener("click", () => this.close());
-    confirm.addEventListener("click", () => {
-      const value = input.value.trim();
-      if (!value) {
-        new import_obsidian.Notice("\u8BF7\u8F93\u5165\u8282\u70B9\u540D\u79F0");
-        return;
-      }
-      this.close();
-      this.onSubmit(value);
-    });
-    input.addEventListener("keydown", (event) => {
-      if (event.key === "Enter")
-        confirm.click();
-      if (event.key === "Escape")
-        this.close();
-    });
-    input.focus();
-    input.select();
-  }
-  onClose() {
-    this.contentEl.empty();
-  }
-};
+function collectNodeIds(root, out = /* @__PURE__ */ new Set()) {
+  out.add(root.id);
+  for (const child of root.children)
+    collectNodeIds(child, out);
+  return out;
+}
+function findAddedNodeId(before, after) {
+  const beforeIds = collectNodeIds(parseMarkdownToTree(before));
+  const walk = (node) => {
+    if (!beforeIds.has(node.id))
+      return node.id;
+    for (const child of node.children) {
+      const found = walk(child);
+      if (found)
+        return found;
+    }
+    return null;
+  };
+  return walk(parseMarkdownToTree(after));
+}
 var ImagePreviewModal = class extends import_obsidian.Modal {
   constructor(app, url, caption) {
     super(app);
@@ -458,6 +436,8 @@ var MindmapView = class extends import_obsidian.ItemView {
     this.highlightedLines = [];
     this.startPanHandler = null;
     this.suppressNodeClick = false;
+    this.editingNodeId = null;
+    this.suppressModifyRender = false;
     this.wheelHandler = (event) => this.handleWheel(event);
     this.mouseMoveHandler = () => void 0;
     this.mouseUpHandler = () => void 0;
@@ -492,6 +472,7 @@ var MindmapView = class extends import_obsidian.ItemView {
           this.currentFile = file;
           if (changed) {
             this.clearLineFlash();
+            this.editingNodeId = null;
             this.selectedId = "";
             this.collapsedIds.clear();
             this.expandedIds.clear();
@@ -507,7 +488,7 @@ var MindmapView = class extends import_obsidian.ItemView {
     this.registerEvent(
       this.app.vault.on("modify", (file) => {
         var _a;
-        if (file instanceof import_obsidian.TFile && ((_a = this.currentFile) == null ? void 0 : _a.path) === file.path) {
+        if (file instanceof import_obsidian.TFile && ((_a = this.currentFile) == null ? void 0 : _a.path) === file.path && !this.suppressModifyRender) {
           this.clearLineFlash();
           void this.render();
         }
@@ -534,7 +515,7 @@ var MindmapView = class extends import_obsidian.ItemView {
     this.scope = new import_obsidian.Scope(this.app.scope);
     const guard = (event) => {
       var _a;
-      return Boolean((_a = event.target) == null ? void 0 : _a.closest('input, textarea, [contenteditable="true"]'));
+      return this.editingNodeId !== null || Boolean((_a = event.target) == null ? void 0 : _a.closest('input, textarea, [contenteditable="true"]'));
     };
     this.scope.register([], "Tab", (event) => {
       if (guard(event))
@@ -575,7 +556,7 @@ var MindmapView = class extends import_obsidian.ItemView {
     const editButtons = [
       ["+ \u5B50\u8282\u70B9", "\u65B0\u589E\u5B50\u8282\u70B9\uFF08\u5FEB\u6377\u952E Tab\uFF09", () => this.addChildNode()],
       ["+ \u540C\u7EA7", "\u65B0\u589E\u540C\u7EA7\u8282\u70B9\uFF08\u5FEB\u6377\u952E Enter\uFF09", () => this.addSiblingNode()],
-      ["\u91CD\u547D\u540D", "\u53CC\u51FB\u6216\u6309 F2 \u6539\u540D", () => this.renameSelected()],
+      ["\u91CD\u547D\u540D", "\u53CC\u51FB\u6216\u6309 F2 \u76F4\u63A5\u5728\u8282\u70B9\u91CC\u6539\u540D", () => this.renameSelected()],
       ["\u2191", "\u4E0A\u79FB", () => this.applyEdit((text) => moveNode(text, this.selectedId, "up"))],
       ["\u2193", "\u4E0B\u79FB", () => this.applyEdit((text) => moveNode(text, this.selectedId, "down"))],
       ["\u5220\u9664", "\u5220\u9664\u8282\u70B9\u53CA\u5176\u5185\u5BB9\uFF08\u5FEB\u6377\u952E Delete\uFF09", () => this.deleteSelected()]
@@ -1011,6 +992,8 @@ var MindmapView = class extends import_obsidian.ItemView {
     });
   }
   async render() {
+    if (this.editingNodeId !== null)
+      return;
     const file = this.currentFile;
     const titleEl = this.contentEl.querySelector(".mw-toolbar-title");
     if (!file) {
@@ -1109,8 +1092,7 @@ var MindmapView = class extends import_obsidian.ItemView {
         event.stopPropagation();
         if (box.node.level === 0)
           return;
-        this.selectedId = box.node.id;
-        this.renameSelected();
+        this.beginInlineEdit(box.node.id);
       });
       el.addEventListener("contextmenu", (event) => {
         event.preventDefault();
@@ -1119,7 +1101,7 @@ var MindmapView = class extends import_obsidian.ItemView {
       });
       el.addEventListener("mousedown", (event) => {
         var _a;
-        if (event.button !== 0)
+        if (event.button !== 0 || this.editingNodeId !== null)
           return;
         event.stopPropagation();
         event.preventDefault();
@@ -1179,6 +1161,106 @@ var MindmapView = class extends import_obsidian.ItemView {
       }
     }
   }
+  /** 直接在节点内部改名字，Enter 保存、Esc 取消，不再弹窗 */
+  beginInlineEdit(nodeId, isNew = false) {
+    const root = this.tree;
+    const node = root ? findNode(root, nodeId) : null;
+    if (!node || node.level === 0)
+      return;
+    this.selectedId = nodeId;
+    this.editingNodeId = nodeId;
+    const stage = this.contentEl.querySelector(".mw-stage");
+    const el = stage == null ? void 0 : stage.querySelector(`.mw-node[data-node-id="${nodeId}"]`);
+    const titleEl = el == null ? void 0 : el.querySelector(".mw-node-title");
+    if (!el || !titleEl) {
+      this.editingNodeId = null;
+      return;
+    }
+    stage == null ? void 0 : stage.querySelectorAll(".mw-node.selected").forEach((item) => item.removeClass("selected"));
+    el.addClass("selected", "editing");
+    this.updateDetailsPanel();
+    const originalTitle = node.title;
+    const input = el.createEl("input", {
+      type: "text",
+      cls: "mw-node-input",
+      value: originalTitle,
+      attr: { "aria-label": "\u7F16\u8F91\u8282\u70B9\u540D\u79F0" }
+    });
+    titleEl.hide();
+    let settled = false;
+    let composing = false;
+    const finish = (save) => {
+      if (settled)
+        return;
+      settled = true;
+      this.editingNodeId = null;
+      input.remove();
+      titleEl.show();
+      el.removeClass("editing");
+      if (!save && isNew) {
+        this.applyEdit((text) => deleteNode(text, nodeId));
+        return;
+      }
+      const value = input.value.trim() || originalTitle;
+      if (save && value !== originalTitle) {
+        this.applyEdit((text) => renameNode(text, nodeId, value));
+      } else {
+        void this.render();
+      }
+    };
+    input.addEventListener("mousedown", (event) => event.stopPropagation());
+    input.addEventListener("dblclick", (event) => event.stopPropagation());
+    input.addEventListener("click", (event) => event.stopPropagation());
+    input.addEventListener("contextmenu", (event) => event.stopPropagation());
+    input.addEventListener("compositionstart", () => {
+      composing = true;
+    });
+    input.addEventListener("compositionend", () => {
+      composing = false;
+      if (!settled && document.activeElement !== input)
+        finish(true);
+    });
+    input.addEventListener("keydown", (event) => {
+      event.stopPropagation();
+      if (composing || event.isComposing)
+        return;
+      if (event.key === "Enter" || event.key === "Tab") {
+        event.preventDefault();
+        finish(true);
+      } else if (event.key === "Escape") {
+        event.preventDefault();
+        finish(false);
+      }
+    });
+    input.addEventListener("blur", () => {
+      if (!composing)
+        finish(true);
+    });
+    input.focus();
+    input.select();
+  }
+  /** 先插入占位标题，再让新节点进入行内输入状态 */
+  async insertPlaceholder(transform) {
+    const file = this.currentFile;
+    if (!file) {
+      new import_obsidian.Notice("\u8BF7\u5148\u6253\u5F00\u4E00\u7BC7 Markdown \u7B14\u8BB0");
+      return null;
+    }
+    const before = await this.app.vault.read(file);
+    const after = transform(before);
+    if (after === before)
+      return null;
+    const newId = findAddedNodeId(before, after);
+    await this.writeAndRender(file, after);
+    return newId;
+  }
+  revealNode(nodeId, depth) {
+    this.expandedIds.add(nodeId);
+    this.collapsedIds.delete(nodeId);
+    if (this.maxDepth !== Number.POSITIVE_INFINITY) {
+      this.maxDepth = Math.max(this.maxDepth, depth);
+    }
+  }
   renameSelected() {
     const root = this.tree;
     const node = root ? findNode(root, this.selectedId) : null;
@@ -1186,31 +1268,34 @@ var MindmapView = class extends import_obsidian.ItemView {
       new import_obsidian.Notice("\u8BF7\u5148\u9009\u4E2D\u4E00\u4E2A\u6807\u9898\u8282\u70B9\uFF08\u53CC\u51FB\u8282\u70B9\u4E5F\u53EF\u6539\u540D\uFF09");
       return;
     }
-    new TextPromptModal(this.app, "\u91CD\u547D\u540D\u8282\u70B9", node.title, (value) => {
-      this.applyEdit((text) => renameNode(text, node.id, value));
-    }).open();
+    this.beginInlineEdit(node.id);
   }
-  addChildNode() {
+  async addChildNode() {
     const root = this.tree;
     const parent = root ? findNode(root, this.selectedId) : null;
     if (!parent) {
       new import_obsidian.Notice("\u8BF7\u5148\u9009\u4E2D\u4E00\u4E2A\u8282\u70B9");
       return;
     }
-    new TextPromptModal(this.app, "\u65B0\u589E\u5B50\u8282\u70B9", "", (value) => {
-      this.applyEdit((text) => insertChildNode(text, parent.id, value));
-    }).open();
+    this.revealNode(parent.id, parent.level + 2);
+    const newId = await this.insertPlaceholder((text) => insertChildNode(text, parent.id, "\u65B0\u8282\u70B9"));
+    if (newId)
+      this.beginInlineEdit(newId, true);
   }
-  addSiblingNode() {
+  async addSiblingNode() {
     const root = this.tree;
     const node = root ? findNode(root, this.selectedId) : null;
     if (!node) {
       new import_obsidian.Notice("\u8BF7\u5148\u9009\u4E2D\u4E00\u4E2A\u8282\u70B9");
       return;
     }
-    new TextPromptModal(this.app, "\u65B0\u589E\u540C\u7EA7\u8282\u70B9", "", (value) => {
-      this.applyEdit((text) => insertSiblingNode(text, node.id, value));
-    }).open();
+    if (node.level > 0) {
+      const parentId = node.id.slice(0, node.id.lastIndexOf("."));
+      this.revealNode(parentId, node.level + 1);
+    }
+    const newId = await this.insertPlaceholder((text) => insertSiblingNode(text, node.id, "\u65B0\u8282\u70B9"));
+    if (newId)
+      this.beginInlineEdit(newId, true);
   }
   showNodeMenu(event, nodeId) {
     this.selectedId = nodeId;
@@ -1236,6 +1321,8 @@ var MindmapView = class extends import_obsidian.ItemView {
   }
   /** 按住节点拖动到另一节点上：落点上半部=排在其前，下半部=排在其后，中间=成为其子节点 */
   beginNodeDrag(event, nodeId, title, boxes, stage, viewport) {
+    if (this.editingNodeId !== null)
+      return;
     const startX = event.clientX;
     const startY = event.clientY;
     let dragging = false;
@@ -1320,9 +1407,18 @@ var MindmapView = class extends import_obsidian.ItemView {
         new import_obsidian.Notice("\u6CA1\u6709\u53EF\u6267\u884C\u7684\u6539\u52A8");
         return;
       }
+      await this.writeAndRender(file, after);
+    })();
+  }
+  /** 插件自己写回文件时只重绘一次，避免重复渲染打断行内编辑 */
+  async writeAndRender(file, after) {
+    this.suppressModifyRender = true;
+    try {
       await this.app.vault.modify(file, after);
       await this.render();
-    })();
+    } finally {
+      this.suppressModifyRender = false;
+    }
   }
 };
 

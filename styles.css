@@ -481,3 +481,39 @@
 .mw-node.mw-drop-after::after {
   bottom: -6px;
 }
+
+/* 双击或新增节点后，直接在节点内部改名字 */
+.mw-node.editing {
+  cursor: text;
+  user-select: text;
+  border-color: var(--interactive-accent, #2f6fed);
+  box-shadow: 0 0 0 3px rgba(47, 111, 237, 0.22);
+  z-index: 5;
+}
+
+.mw-node-input {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 0;
+  margin: 0;
+  border: none;
+  border-bottom: 1px dashed var(--interactive-accent, #2f6fed);
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  outline: none;
+  color: inherit;
+  font-family: var(--font-ui-serif), var(--font-interface);
+  font-size: 12px;
+  line-height: 16px;
+  height: 16px;
+  caret-color: var(--interactive-accent, #2f6fed);
+}
+
+.mw-node-input:focus {
+  border-color: var(--interactive-accent, #2f6fed);
+  box-shadow: none;
+  outline: none;
+}
