@@ -1,12 +1,12 @@
 {
   "name": "mindword-obsidian-plugin",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "View and edit mind maps inside Obsidian notes",
   "main": "main.js",
   "scripts": {
     "dev": "node esbuild.config.mjs",
     "build": "node esbuild.config.mjs production",
-    "test": "npm run build && node tests/run-tests.mjs && node tests/smoke-plugin.mjs && node tests/inline-edit.mjs"
+    "test": "npm run build && node tests/run-tests.mjs && node tests/smoke-plugin.mjs && node tests/inline-edit.mjs && node tests/drag-drop.mjs && node tests/web-parity.mjs"
   },
   "keywords": ["obsidian", "mindmap", "markdown"],
   "devDependencies": {
